@@ -47,8 +47,10 @@ function Show-Banner {
   Say 'installer.license'
 }
 Show-Banner
-$architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-switch ($architecture) { 'x64' { $arch = 'amd64' } 'arm64' { $arch = 'arm64' } default { throw (Text 'installer.unsupported.architecture') } }
+# Windows PowerShell 5.1 does not consistently expose RuntimeInformation APIs.
+# Prefer the native OS architecture when running a 32-bit or emulated shell.
+$architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+switch ($architecture) { 'AMD64' { $arch = 'amd64' } 'ARM64' { $arch = 'arm64' } default { throw (Text 'installer.unsupported.architecture') } }
 Say 'installer.2.4.preparing.client'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('agenterm-assistance.' + [System.Guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null

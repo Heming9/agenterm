@@ -21,6 +21,22 @@ func TestPowerShellInvitationInstaller(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows PowerShell and a Windows executable")
 	}
+	for _, shell := range []struct{ name, command string }{
+		{"windows-powershell", "powershell.exe"},
+		{"powershell-core", "pwsh.exe"},
+		{"windows-powershell-32bit", filepath.Join(os.Getenv("SystemRoot"), "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe")},
+	} {
+		t.Run(shell.name, func(t *testing.T) {
+			if _, err := exec.LookPath(shell.command); err != nil {
+				t.Skipf("%s is not installed", shell.command)
+			}
+			testPowerShellInvitationInstaller(t, shell.command)
+		})
+	}
+}
+
+func testPowerShellInvitationInstaller(t *testing.T, shell string) {
+	t.Helper()
 	root := t.TempDir()
 	name := "agenterm-client-cli-windows-" + runtime.GOARCH + ".exe"
 	source := filepath.Join(root, "main.go")
@@ -46,6 +62,8 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 	}
 	state := &runtimeState{}
 	var archiveRequests, manifestRequests, probeRequests, zipRequests, rawRequests atomic.Int32
+	var lastDownload atomic.Value
+	lastDownload.Store("")
 	var mux http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == protocol.ClientPath {
@@ -53,6 +71,9 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 		}
 		if strings.HasSuffix(r.URL.Path, "/"+archive) {
 			archiveRequests.Add(1)
+		}
+		if strings.HasSuffix(r.URL.Path, ".tar.xz") || strings.HasSuffix(r.URL.Path, ".zip") || strings.HasSuffix(r.URL.Path, ".exe") {
+			lastDownload.Store(r.URL.Path)
 		}
 		if strings.HasSuffix(r.URL.Path, "/"+strings.TrimSuffix(name, ".exe")+".zip") {
 			zipRequests.Add(1)
@@ -75,6 +96,7 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 	_, command := installCommands(issued["client_token"].(string), "")
 	forcedFormat := ""
 	customPrefix := ""
+	withoutRuntimeInformation := false
 	runWithInput := func(input string) (string, error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -94,7 +116,12 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 			t.Fatalf("unexpected PowerShell launcher: %s", command)
 		}
 		script = strings.TrimSuffix(script, `"`)
-		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "+customPrefix+prefix+script+`; Write-Output ("restored-lang=" + $env:AGENTERM_LANG)`)
+		if withoutRuntimeInformation {
+			// Model a .NET Framework installation without OSArchitecture. An
+			// unavailable static property on System.Object returns null in 5.1.
+			script = strings.Replace(script, "|iex", `|ForEach-Object { $_.Replace('[System.Runtime.InteropServices.RuntimeInformation]', '[System.Object]') }|iex`, 1)
+		}
+		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "+customPrefix+prefix+script+`; Write-Output ("restored-lang=" + $env:AGENTERM_LANG)`)
 		// CI runs under PowerShell 7. Let Windows PowerShell construct its own
 		// module path instead of trying to load the inherited PowerShell 7 modules.
 		for _, value := range os.Environ() {
@@ -126,8 +153,9 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 	if out, err := run(); err != nil || !strings.Contains(out, "本地客户端校验通过，跳过下载") {
 		t.Fatalf("reuse: %v\n%s", err, out)
 	}
-	if archiveRequests.Load() != 1 {
-		t.Fatalf("cache not reused: downloads=%d", archiveRequests.Load())
+	downloads := func() int32 { return archiveRequests.Load() + zipRequests.Load() + rawRequests.Load() }
+	if downloads() != 1 {
+		t.Fatalf("cache not reused: downloads=%d", downloads())
 	}
 	customPrefix = "$env:AGENTERM_LANG = 'en'; $env:AGENTERM_TEST_CLIENT_VERSION = '0.20.12'; "
 	if out, err := run(); err == nil || !strings.Contains(out, "0.20.17 or newer is required") || strings.Contains(out, "arg=-token") {
@@ -152,9 +180,50 @@ func main() { args := append(os.Args[1:], "", ""); if args[0] == "-version" { ve
 	if err := os.WriteFile(cached, []byte("corrupted"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(); err != nil || !strings.Contains(out, "正在下载客户端") || archiveRequests.Load() != 2 {
+	if out, err := run(); err != nil || !strings.Contains(out, "正在下载客户端") || downloads() != 2 {
 		t.Fatalf("corrupt cache: %v\n%s", err, out)
 	}
+	withoutRuntimeInformation = true
+	if out, err := run(); err != nil || !strings.Contains(out, "arg=-token token="+issued["client_token"].(string)) {
+		t.Fatalf("installer requires unavailable RuntimeInformation API: %v\n%s", err, out)
+	}
+	withoutRuntimeInformation = false
+	forcedFormat = "raw"
+	for _, tc := range []struct {
+		name, process, native, want string
+	}{
+		{"native-amd64", "AMD64", "", "amd64"},
+		{"native-arm64", "ARM64", "", "arm64"},
+		{"wow64-amd64", "x86", "AMD64", "amd64"},
+		{"wow64-arm64", "x86", "ARM64", "arm64"},
+		{"amd64-on-arm64", "AMD64", "ARM64", "arm64"},
+		{"case-insensitive", "amd64", "", "amd64"},
+		{"unsupported-x86", "x86", "", ""},
+		{"unsupported-native", "AMD64", "unknown", ""},
+		{"missing-architecture", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The fixture executable is native to the test host in both archives;
+			// these cases exercise installer selection, not ARM64 emulation.
+			customPrefix = fmt.Sprintf("$env:PROCESSOR_ARCHITECTURE = '%s'; $env:PROCESSOR_ARCHITEW6432 = '%s'; $env:AGENTERM_LANG = 'en'; ", tc.process, tc.native)
+			if err := os.WriteFile(cached, []byte("corrupted"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			lastDownload.Store("")
+			before := manifestRequests.Load()
+			out, err := run()
+			if tc.want == "" {
+				if err == nil || !strings.Contains(out, "Unsupported architecture") || manifestRequests.Load() != before || strings.Contains(out, "arg=-token") {
+					t.Fatalf("unsupported architecture must fail before download: %v\n%s", err, out)
+				}
+				return
+			}
+			if err != nil || !strings.HasSuffix(lastDownload.Load().(string), "/agenterm-client-cli-windows-"+tc.want+".exe") || !strings.Contains(out, "arg=-token token="+issued["client_token"].(string)) {
+				t.Fatalf("expected %s download, got %s: %v\n%s", tc.want, lastDownload.Load(), err, out)
+			}
+		})
+	}
+	customPrefix = ""
 	for _, choice := range []struct {
 		format string
 		count  *atomic.Int32
