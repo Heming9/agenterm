@@ -116,7 +116,7 @@ pub fn invitation_temporary_only(a: &Address) -> Result<bool> {
     })
 }
 
-pub fn redeem(a: &Address) -> Result<(Token, Option<String>)> {
+pub fn redeem(a: &Address) -> Result<Token> {
     invitation_request(a, "POST", |status, headers, raw| {
         let header = |key: &str| header_value(headers, key);
         if status == 200 || status == 426 {
@@ -125,7 +125,6 @@ pub fn redeem(a: &Address) -> Result<(Token, Option<String>)> {
         if status != 200 {
             return Err(format!("invitation or short code rejected (HTTP {status})"));
         }
-        let release = header("X-Agenterm-Release-Version").trim();
         let body = if header("Transfer-Encoding").eq_ignore_ascii_case("chunked") {
             unchunk(raw)?
         } else {
@@ -140,8 +139,7 @@ pub fn redeem(a: &Address) -> Result<(Token, Option<String>)> {
             return Err("token response too large".into());
         }
         let value: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-        let token = Token::decode(value["token"].as_str().ok_or("missing connection token")?)?;
-        Ok((token, (!release.is_empty()).then(|| release.to_owned())))
+        Token::decode(value["token"].as_str().ok_or("missing connection token")?)
     })
 }
 fn unchunk(mut data: &[u8]) -> Result<Vec<u8>> {
@@ -423,9 +421,6 @@ fn once(
         let _ = ws.close(None);
         return Ok(());
     }
-    manager
-        .reporter()
-        .send(ui::Event::WebSocketUpgraded(response.status().as_u16()));
     let header = |name: &str| {
         response
             .headers()
@@ -433,6 +428,11 @@ fn once(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
     };
+    let release = header("x-agenterm-release-version").trim();
+    manager.reporter().send(ui::Event::WebSocketUpgraded {
+        status: response.status().as_u16(),
+        server_version: (!release.is_empty()).then(|| release.to_owned()),
+    });
     protocol::check_version(header("x-agenterm-version")).map_err(|message| Failure {
         message,
         permanent: true,

@@ -196,7 +196,6 @@ func newLiveTUI(t *testing.T, shortCode bool, linkMode string, controllingTermin
 		}
 		f.redemptions.Add(1)
 		w.Header().Set(version.Header, version.Protocol)
-		w.Header().Set(version.ReleaseHeader, tuiServerRelease)
 		json.NewEncoder(w).Encode(map[string]string{"token": f.token})
 	})
 	mux.HandleFunc("/agenterm/client/abc123", func(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +203,12 @@ func newLiveTUI(t *testing.T, shortCode bool, linkMode string, controllingTermin
 			http.Error(w, "unauthorized", 401)
 			return
 		}
-		headers := http.Header{version.Header: {version.Protocol}, protocol.ClientAPIHeader: {"1"}, protocol.ResumeCredentialHeader: {"tui-resume"}}
+		headers := http.Header{
+			version.Header:                  {version.Protocol},
+			version.ReleaseHeader:           {tuiServerRelease},
+			protocol.ClientAPIHeader:        {"1"},
+			protocol.ResumeCredentialHeader: {"tui-resume"},
+		}
 		peer, err := (&websocket.Upgrader{}).Upgrade(w, r, headers)
 		if err == nil {
 			f.peers <- peer
@@ -302,9 +306,10 @@ func (f *liveTUI) checkConnectionLog(t *testing.T, redeemed bool) {
 	screen := f.capture.wait(t, waiting)
 	pattern := `(?m)^` + timestamp + `Connecting to server ` + regexp.QuoteMeta(f.address) + `\n`
 	if redeemed {
-		pattern += timestamp + `Token validated · Server version v` + regexp.QuoteMeta(tuiServerRelease) + ` · Elapsed [0-9]+ ms\n`
+		pattern += timestamp + `Token validated · Elapsed [0-9]+ ms\n`
 	}
 	pattern += timestamp + `WebSocket handshake successful · HTTP 101\n` +
+		timestamp + `Server version v` + regexp.QuoteMeta(tuiServerRelease) + `\n` +
 		timestamp + `Connected to server · Total time [0-9]+ ms\n` +
 		timestamp + regexp.QuoteMeta(waiting) + `$`
 	if !regexp.MustCompile(pattern).MatchString(screen) {

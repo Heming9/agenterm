@@ -115,12 +115,14 @@ fn screens_match_reference() {
                             identifier: "abc123".into(),
                             temporary_only: false,
                         },
-                        server_version: Some("0.20.8".into()),
                         elapsed: Duration::from_millis(86),
                     });
                 }
                 if matches!(scenario, "connected" | "invitation") {
-                    app.client_event(ClientEvent::WebSocketUpgraded(101));
+                    app.client_event(ClientEvent::WebSocketUpgraded {
+                        status: 101,
+                        server_version: Some("0.20.8".into()),
+                    });
                     app.client_event(connected());
                     app.latency = (scenario == "connected").then_some(42);
                 }

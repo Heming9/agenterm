@@ -75,7 +75,7 @@ pub fn run(
     }
     let temporary = mode == ConnectionMode::Temporary;
     let reserve = |address: &Address| (!temporary).then(|| storage::lock(address)).transpose();
-    let (token, reservation, validation) = if value.starts_with("Agenterm_") {
+    let (token, reservation, validation_elapsed) = if value.starts_with("Agenterm_") {
         let token = Token::decode(value)?;
         if token.temporary_only && !temporary {
             return Err(ui::tr("connection.mode.temporary.required").into());
@@ -90,26 +90,21 @@ pub fn run(
             return Ok(());
         }
         let validation_started = Instant::now();
-        let (token, server_version) = transport::redeem(&address)?;
+        let token = transport::redeem(&address)?;
         if token.address.url() != target.url() {
             return Err("connection URL resolved to a different server".into());
         }
         if token.temporary_only && !temporary {
             return Err(ui::tr("connection.mode.temporary.required").into());
         }
-        (
-            token,
-            reservation,
-            Some((server_version, validation_started.elapsed())),
-        )
+        (token, reservation, Some(validation_started.elapsed()))
     };
     if !stopped.load(Ordering::SeqCst) {
         reporter.connecting(&token);
     }
-    if let Some((server_version, elapsed)) = validation {
+    if let Some(elapsed) = validation_elapsed {
         reporter.send(Event::Redeemed {
             token: token.clone(),
-            server_version,
             elapsed,
         });
     }

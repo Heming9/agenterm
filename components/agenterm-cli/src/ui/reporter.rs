@@ -11,13 +11,15 @@ use std::time::Duration;
 #[derive(Debug)]
 pub enum Event {
     Connecting(String),
-    WebSocketUpgraded(u16),
+    WebSocketUpgraded {
+        status: u16,
+        server_version: Option<String>,
+    },
     Connected {
         elapsed: Duration,
     },
     Redeemed {
         token: Token,
-        server_version: Option<String>,
         elapsed: Duration,
     },
     Retry {

@@ -443,23 +443,14 @@ impl App {
     }
     fn client_event(&mut self, event: ClientEvent) {
         match event {
-            ClientEvent::Redeemed {
-                token,
-                server_version,
-                elapsed,
-            } => {
+            ClientEvent::Redeemed { token, elapsed } => {
                 self.address = clean(&token.connection_url());
                 self.input.set(token.encoded);
-                let release = server_version.map_or_else(
-                    || tr("tui.connection.unknown_version").into(),
-                    |version| format!("v{}", version.strip_prefix('v').unwrap_or(&version)),
-                );
                 CONNECTION_LOG.append(
                     &mut self.log,
                     &format!(
-                        "{} · {} {release} · {} {} ms",
+                        "{} · {} {} ms",
                         tr("tui.connection.token_validated"),
-                        tr("tui.connection.server_version"),
                         tr("tui.connection.elapsed"),
                         elapsed.as_millis()
                     ),
@@ -476,11 +467,25 @@ impl App {
                     );
                 }
             }
-            ClientEvent::WebSocketUpgraded(status) => {
+            ClientEvent::WebSocketUpgraded {
+                status,
+                server_version,
+            } => {
                 if self.state != State::Disconnecting {
-                    CONNECTION_LOG.append(
+                    let time = ui::reporter_timestamp();
+                    CONNECTION_LOG.append_at(
                         &mut self.log,
+                        &time,
                         &format!("{} · HTTP {status}", tr("tui.connection.handshake")),
+                    );
+                    let release = server_version.map_or_else(
+                        || tr("tui.connection.unknown_version").into(),
+                        |version| format!("v{}", version.strip_prefix('v').unwrap_or(&version)),
+                    );
+                    CONNECTION_LOG.append_at(
+                        &mut self.log,
+                        &time,
+                        &format!("{} {release}", tr("tui.connection.server_version")),
                     );
                 }
             }
