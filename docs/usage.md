@@ -90,7 +90,7 @@ Agenterm provides terminal assistance, not a remote desktop. Windows supports si
 
 ### How do I transfer files?
 
-Use `p2p_transfer_start` through MCP to start a direct connection to a device using a persistent Rust CLI connection. Once both ends are connected, you can copy files in either direction over the same connection, one file per copy. Closing the client stops its P2P helper. See the [P2P component guide](../components/p2p-cli/README.md).
+Use `p2p_transfer_start` through MCP to start a direct connection to a device using a temporary or persistent Rust CLI connection. Once both ends are connected, you can copy files in either direction over the same connection, one file per copy. A temporary connection pauses its idle timer while P2P is running and removes the remote helper and its state when P2P stops or the client disconnects. See the [P2P component guide](../components/p2p-cli/README.md).
 
 ### Permissions and privacy
 

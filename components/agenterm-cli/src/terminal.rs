@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Child,
     sync::{
         Arc, Condvar, Mutex,
@@ -169,6 +169,9 @@ impl Manager {
     }
     pub fn temporary(&self) -> bool {
         self.inner.temporary
+    }
+    pub fn workspace(&self) -> Option<&Path> {
+        self.inner.workspace.as_deref()
     }
     pub fn with_reporter(
         stopped: Arc<AtomicBool>,

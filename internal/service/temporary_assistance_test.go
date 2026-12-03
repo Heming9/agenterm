@@ -262,8 +262,8 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 	}
 	client := clients[0].(map[string]any)
 	id := client["client_id"]
-	if client["client_info"].(map[string]any)["p2p"] != false {
-		t.Fatal("temporary assistance must not enable the separately installed P2P component")
+	if client["client_info"].(map[string]any)["p2p"] != true {
+		t.Fatal("temporary assistance client did not advertise P2P support")
 	}
 	entries, err := os.ReadDir(temp)
 	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "agenterm-assistance.") {

@@ -289,7 +289,7 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 			ClientVersion:   clientReleaseVersion(r),
 			SessionControls: sessionControlsHeader(r),
 			TerminalAPI:     r.Header.Get(protocol.ClientAPIHeader) == terminal.APIVersion,
-			P2P:             !temporaryOnly && r.Header.Get(protocol.P2PCapabilityHeader) == "1",
+			P2P:             r.Header.Get(protocol.P2PCapabilityHeader) == "1",
 		},
 	}}
 	if s.clients == nil {

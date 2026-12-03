@@ -30,20 +30,18 @@ func waitForP2PFile(t *testing.T, path string) []byte {
 	return nil
 }
 
-func waitForP2PStateRemoval(t *testing.T, dirs ...string) {
+func waitForP2PRemoval(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
-	for _, dir := range dirs {
-		for {
-			_, err := os.Stat(filepath.Join(dir, "daemon.json"))
-			if os.IsNotExist(err) {
-				break
-			}
-			if err != nil || time.Now().After(deadline) {
-				t.Fatalf("P2P helper did not clean up in %s: %v", dir, err)
-			}
-			time.Sleep(25 * time.Millisecond)
+	for {
+		_, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			return
 		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("P2P helper did not clean up %s: %v", path, err)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -118,8 +116,9 @@ func testRustP2PRoundTrip(
 	t *testing.T,
 	ctx context.Context,
 	env []string,
-	agentState, remoteState string,
+	agentState string,
 	start func() map[string]any,
+	waitForRemoteCleanup func(),
 	disconnect func() error,
 ) {
 	t.Helper()
@@ -172,7 +171,8 @@ func testRustP2PRoundTrip(
 		t.Fatal("P2P round trip changed file contents")
 	}
 	local("stop")
-	waitForP2PStateRemoval(t, agentState, remoteState)
+	waitForP2PRemoval(t, filepath.Join(agentState, "daemon.json"))
+	waitForRemoteCleanup()
 	// Ask the same connected device to bootstrap again. This requires the
 	// previous foreground process to acknowledge completion to the runtime.
 	for deadline := time.Now().Add(5 * time.Second); ; {
@@ -187,5 +187,5 @@ func testRustP2PRoundTrip(
 	if err := disconnect(); err != nil {
 		t.Fatal(err)
 	}
-	waitForP2PStateRemoval(t, remoteState)
+	waitForRemoteCleanup()
 }

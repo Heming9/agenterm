@@ -90,7 +90,7 @@ Agenterm 提供终端协助，不提供远程桌面。Windows 支持简单的交
 
 ### 如何传输文件？
 
-目标设备通过 Rust CLI 建立持久连接后，可通过 MCP 的 `p2p_transfer_start` 发起直连。两端连通后，可在同一条连接上双向复制文件，每次复制一个文件。关闭客户端会停止其 P2P 组件。详见 [P2P 组件说明](../components/p2p-cli/README.md)。
+目标设备通过 Rust CLI 建立临时或持久连接后，可通过 MCP 的 `p2p_transfer_start` 发起直连。两端连通后，可在同一条连接上双向复制文件，每次复制一个文件。临时连接在 P2P 运行期间暂停空闲计时，并在 P2P 停止或客户端断开时清理远端组件和状态。详见 [P2P 组件说明](../components/p2p-cli/README.md)。
 
 ### 权限与隐私
 

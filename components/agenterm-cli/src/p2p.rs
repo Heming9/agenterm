@@ -1,7 +1,9 @@
 use crate::ui::{Event, Reporter, reporter_timestamp};
 use serde::Deserialize;
 use std::{
+    fs,
     io::{self, Read},
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
@@ -35,7 +37,12 @@ pub struct Bootstrap {
 }
 
 impl Bootstrap {
-    pub fn start(id: String, launch: Launch, reporter: Reporter) -> io::Result<Self> {
+    pub fn start(
+        id: String,
+        launch: Launch,
+        reporter: Reporter,
+        temporary_root: Option<PathBuf>,
+    ) -> io::Result<Self> {
         if launch.script.is_empty()
             || launch.script.len() > 64 << 10
             || launch.stop_script.is_empty()
@@ -56,7 +63,13 @@ impl Bootstrap {
                 command: "p2p-cli start".into(),
                 time: reporter_timestamp(),
             });
-            let code = match run(launch, &worker_canceled, &reporter, &id) {
+            let code = match run(
+                launch,
+                &worker_canceled,
+                &reporter,
+                &id,
+                temporary_root.as_deref(),
+            ) {
                 Ok(code) => code,
                 Err(error) => {
                     reporter.p2p(Event::Output {
@@ -84,16 +97,48 @@ impl Bootstrap {
     }
 }
 
-fn run(launch: Launch, canceled: &AtomicBool, reporter: &Reporter, id: &str) -> io::Result<i32> {
+struct TemporaryWorkspace(PathBuf);
+
+impl TemporaryWorkspace {
+    fn create(root: &Path) -> io::Result<Self> {
+        let suffix = crate::terminal::random(12).map_err(io::Error::other)?;
+        let path = root.join(format!("agenterm-p2p-{suffix}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        #[cfg(windows)]
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TemporaryWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(
+    launch: Launch,
+    canceled: &AtomicBool,
+    reporter: &Reporter,
+    id: &str,
+    temporary_root: Option<&Path>,
+) -> io::Result<i32> {
     if canceled.load(Ordering::SeqCst) {
         return Ok(-1);
     }
+    let workspace = temporary_root.map(TemporaryWorkspace::create).transpose()?;
+    let directory = workspace.as_ref().map(|workspace| workspace.0.as_path());
     let (mut reader, writer) = io::pipe()?;
     let mut process = Process::spawn(
         &launch.script,
         Some(&launch.config_b64),
         Stdio::from(writer.try_clone()?),
         Stdio::from(writer),
+        directory,
     )?;
     let result = (|| -> io::Result<bool> {
         while !canceled.load(Ordering::SeqCst) {
@@ -105,7 +150,7 @@ fn run(launch: Launch, canceled: &AtomicBool, reporter: &Reporter, id: &str) -> 
         }
         Ok(false)
     })();
-    stop(&launch.stop_script);
+    stop(&launch.stop_script, directory);
     let status = process.finish();
     drain_output(&mut reader, reporter, id);
     if result? {
@@ -172,8 +217,9 @@ fn ready_bytes(reader: &io::PipeReader) -> usize {
     available as usize
 }
 
-fn stop(script: &str) {
-    let Ok(mut process) = Process::spawn(script, None, Stdio::null(), Stdio::null()) else {
+fn stop(script: &str, directory: Option<&Path>) {
+    let Ok(mut process) = Process::spawn(script, None, Stdio::null(), Stdio::null(), directory)
+    else {
         return;
     };
     let deadline = Instant::now() + STOP_TIMEOUT;
@@ -193,7 +239,13 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(script: &str, config: Option<&str>, stdout: Stdio, stderr: Stdio) -> io::Result<Self> {
+    fn spawn(
+        script: &str,
+        config: Option<&str>,
+        stdout: Stdio,
+        stderr: Stdio,
+        directory: Option<&Path>,
+    ) -> io::Result<Self> {
         #[cfg(unix)]
         let mut command = {
             use std::os::unix::process::CommandExt;
@@ -226,6 +278,18 @@ impl Process {
         command.stdout(stdout).stderr(stderr).env_remove(CONFIG);
         if let Some(config) = config {
             command.env(CONFIG, config);
+        }
+        if let Some(directory) = directory {
+            // Scope both scripts to this workspace using the cache and state
+            // locations supported by already deployed bootstrap scripts.
+            let cache = if cfg!(windows) {
+                "LOCALAPPDATA"
+            } else {
+                "XDG_CACHE_HOME"
+            };
+            command
+                .env(cache, directory)
+                .env("P2P_CLI_STATE_DIR", directory.join("state"));
         }
         #[allow(unused_mut)]
         let mut child = command.spawn()?;

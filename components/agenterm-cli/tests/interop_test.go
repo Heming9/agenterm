@@ -71,8 +71,8 @@ func newFixture(t *testing.T, tls bool, mode string) *fixture {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
-		if advertised := r.Header.Get(protocol.P2PCapabilityHeader) == "1"; advertised != persistent {
-			t.Errorf("P2P advertised = %v, persistent connection = %v", advertised, persistent)
+		if r.Header.Get(protocol.P2PCapabilityHeader) != "1" {
+			t.Error("client did not advertise P2P support")
 		}
 		if r.Header.Get(protocol.ResumeCredentialHeader) == "resume-test" {
 			f.resumes.Add(1)

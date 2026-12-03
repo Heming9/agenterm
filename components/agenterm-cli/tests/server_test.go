@@ -26,6 +26,12 @@ func (a authenticatedTransport) RoundTrip(r *http.Request) (*http.Response, erro
 }
 
 func TestRustCLIRealServer(t *testing.T) {
+	t.Run("persistent", func(t *testing.T) { testRustCLIRealServer(t, "persistent", "") })
+	t.Run("temporary", func(t *testing.T) { testRustCLIRealServer(t, "temporary", "") })
+	t.Run("temporary-only", func(t *testing.T) { testRustCLIRealServer(t, "temporary", "temporary") })
+}
+
+func testRustCLIRealServer(t *testing.T, mode, policy string) {
 	serverPath, clientPath := os.Getenv("AGENTERM_GO_SERVER"), os.Getenv("AGENTERM_RUST_CLI")
 	if serverPath == "" || clientPath == "" {
 		t.Skip("set AGENTERM_GO_SERVER and AGENTERM_RUST_CLI to enable full runtime/MCP interoperability")
@@ -127,7 +133,7 @@ func TestRustCLIRealServer(t *testing.T) {
 		}
 		return data
 	}
-	created := call("create_client", map[string]any{})
+	created := call("create_client", map[string]any{"connection_mode": policy})
 	control := created["control_token"].(string)
 	_, invitation, ok := strings.Cut(created["display_text"].(string), "\n\nBrowser invitation link:\n")
 	line, _, _ := strings.Cut(invitation, "\n")
@@ -140,11 +146,20 @@ func TestRustCLIRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clientLog.Close()
-	client := exec.Command(clientPath, "-token", link, "-connection-mode", "persistent")
+	client := exec.Command(clientPath, "-token", link, "-connection-mode", mode)
+	useInstaller := policy == "temporary"
+	if useInstaller {
+		client = exec.Command("/bin/sh", "-c", `script=$(curl -fsSL "$1") && exec /bin/sh -c "$script"`, "agenterm-test", link+".sh")
+	}
 	client.Stdin = strings.NewReader("1\n")
 	remoteState := filepath.Join(home, "p2p-remote")
+	remoteCache := filepath.Join(home, "cache-remote")
+	remoteTemp := filepath.Join(home, "remote temp")
+	if err := os.Mkdir(remoteTemp, 0700); err != nil {
+		t.Fatal(err)
+	}
 	client.Env = append(env, "SHELL=/bin/sh", "NO_COLOR=1", "P2P_CLI_STATE_DIR="+remoteState,
-		"XDG_CACHE_HOME="+filepath.Join(home, "cache-remote"))
+		"XDG_CACHE_HOME="+remoteCache, "TMPDIR="+remoteTemp)
 	client.Stdout = clientLog
 	client.Stderr = clientLog
 	if err := client.Start(); err != nil {
@@ -169,12 +184,24 @@ func TestRustCLIRealServer(t *testing.T) {
 			t.Logf("Rust client log: %s", b)
 		}
 	})
-	listed := call("list_client", map[string]any{"control_token": control, "wait_ms": 5000})
+	listed := call("list_client", map[string]any{"control_token": control, "wait_ms": 10000})
 	clients := listed["clients"].([]any)
 	if len(clients) != 1 {
 		t.Fatal("Rust client did not connect to the real runtime")
 	}
-	id := clients[0].(map[string]any)["client_id"]
+	device := clients[0].(map[string]any)
+	if device["client_info"].(map[string]any)["p2p"] != true {
+		t.Fatalf("P2P support missing in %s mode", mode)
+	}
+	workspaceRoot := remoteTemp
+	if useInstaller {
+		entries, err := os.ReadDir(remoteTemp)
+		if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "agenterm-assistance.") {
+			t.Fatalf("expected a temporary installation, got %v: %v", entries, err)
+		}
+		workspaceRoot = filepath.Join(remoteTemp, entries[0].Name())
+	}
+	id := device["client_id"]
 	result := call("execute_command", map[string]any{"control_token": control, "client_id": id, "command": "export RUST_REAL_SERVER=works; printf 'rust-through-mcp\\n'", "setup": map[string]any{"session_id": "smoke"}})
 	if result["status"] != "idle" || !strings.Contains(result["output"].(string), "rust-through-mcp") {
 		t.Fatal(result)
@@ -189,7 +216,41 @@ func TestRustCLIRealServer(t *testing.T) {
 	}
 	agentState := filepath.Join(home, "p2p-agent")
 	agentEnv := append(env, "P2P_CLI_STATE_DIR="+agentState, "XDG_CACHE_HOME="+filepath.Join(home, "cache-agent"))
-	testRustP2PRoundTrip(t, ctx, agentEnv, agentState, remoteState, func() map[string]any {
-		return call("p2p_transfer_start", map[string]any{"control_token": control, "client_id": id})
-	}, func() error { return client.Process.Signal(os.Interrupt) })
+	remoteCleanupPath := filepath.Join(remoteState, "daemon.json")
+	var connectionID string
+	testRustP2PRoundTrip(t, ctx, agentEnv, agentState, func() map[string]any {
+		state := call("p2p_transfer_start", map[string]any{"control_token": control, "client_id": id})
+		if next := state["connection_id"].(string); mode == "temporary" && next != connectionID {
+			connectionID = next
+			matches, err := filepath.Glob(filepath.Join(workspaceRoot, "agenterm-p2p-*"))
+			if err != nil || len(matches) != 1 {
+				t.Fatalf("expected one temporary P2P workspace, got %v: %v", matches, err)
+			}
+			remoteCleanupPath = matches[0]
+			if _, err := os.Stat(filepath.Join(remoteCleanupPath, "state", "daemon.json")); err != nil {
+				t.Fatalf("P2P state is outside its temporary workspace: %v", err)
+			}
+			binaries, err := filepath.Glob(filepath.Join(remoteCleanupPath, "agenterm", "p2p-cli", "*", "p2p-cli"))
+			if err != nil || len(binaries) != 1 {
+				t.Fatalf("expected a P2P executable inside its temporary workspace: %v, %v", binaries, err)
+			}
+		}
+		return state
+	}, func() { waitForP2PRemoval(t, remoteCleanupPath) }, func() error {
+		if useInstaller {
+			call("close_client", map[string]any{"control_token": control})
+			return nil
+		}
+		return client.Process.Signal(os.Interrupt)
+	})
+	if useInstaller {
+		waitForP2PRemoval(t, workspaceRoot)
+	}
+	if mode == "temporary" {
+		for _, path := range []string{remoteCache, remoteState} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("temporary P2P used a persistent path %s: %v", path, err)
+			}
+		}
+	}
 }

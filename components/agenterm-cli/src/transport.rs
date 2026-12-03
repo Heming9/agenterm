@@ -378,7 +378,8 @@ fn once(
             protocol::CONNECTION_MODE_HEADER,
             protocol::TEMPORARY_CONNECTION_MODE,
         )?;
-    } else if p2p::SUPPORTED {
+    }
+    if p2p::SUPPORTED {
         add("x-agenterm-p2p", "1")?;
     }
     if !resume.is_empty() {
@@ -479,6 +480,12 @@ fn once(
     let (sender, receiver) = mpsc::sync_channel::<(String, Value)>(32);
     let mut pending: HashMap<String, Arc<AtomicBool>> = HashMap::new();
     let mut bootstraps: HashMap<String, Bootstrap> = HashMap::new();
+    let temporary_root = temporary.then(|| {
+        manager
+            .workspace()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+    });
     let mut last_frame = Instant::now();
     idle.connected();
     let online = Instant::now();
@@ -549,17 +556,18 @@ fn once(
                                         c.store(true, Ordering::SeqCst);
                                     }
                                 }
-                                "p2p_start" if p2p::SUPPORTED && !temporary && !id.is_empty() => {
+                                "p2p_start" if !id.is_empty() => {
                                     if bootstraps.contains_key(&id) {
                                         continue;
                                     }
-                                    let bootstrap = if bootstraps.len() < 8 {
+                                    let bootstrap = if p2p::SUPPORTED && bootstraps.len() < 8 {
                                         serde_json::from_value(value["p2p"].clone()).ok().and_then(
                                             |launch| {
                                                 Bootstrap::start(
                                                     id.clone(),
                                                     launch,
                                                     manager.reporter().clone(),
+                                                    temporary_root.clone(),
                                                 )
                                                 .ok()
                                             },

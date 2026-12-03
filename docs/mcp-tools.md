@@ -76,4 +76,4 @@ For input, interrupt and EOF, `ok: true` confirms receipt by the client. Check o
 
 ## File transfer
 
-Use `p2p_transfer_start` with a persistent connection. Pass `client_id` for multi-device tokens. `waiting_for_agent` means the remote helper registered. Run the private script for the Agent's execution environment, then use the returned `executable` path to check for `connected` before copying. See the [P2P component guide](../components/p2p-cli/README.md).
+Use `p2p_transfer_start` with a temporary or persistent connection. Pass `client_id` for multi-device tokens. `waiting_for_agent` means the remote helper registered. Run the private script for the Agent's execution environment, then use the returned `executable` path to check for `connected` before copying. See the [P2P component guide](../components/p2p-cli/README.md).

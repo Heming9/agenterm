@@ -117,10 +117,6 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 		s.mu.Unlock()
 		return p2pStartData{}, err
 	}
-	if !c.info.Environment.P2P {
-		s.mu.Unlock()
-		return p2pStartData{}, errors.New("client upgrade required for p2p-cli initialization")
-	}
 	if !in.Manifest.Supports(c.info.Environment.Platform, c.info.Environment.Arch) {
 		s.mu.Unlock()
 		return p2pStartData{}, errors.New("p2p-cli artifact unavailable for remote platform")

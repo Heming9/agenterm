@@ -175,7 +175,7 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 		t.Fatalf("unexpected connection timeout result: %v", waited)
 	}
 	ws, clientID := h.connect(t, token, "schema device")
-	enableP2PTestClient(h, clientID)
+	setP2PTestArch(h, clientID)
 	go serveTestDevice(ws, "schema", nil, nil)
 	call("p2p_transfer_start", map[string]any{"control_token": control, "client_id": clientID})
 	connected := call("list_client", map[string]any{"control_token": control, "wait_ms": 300000})

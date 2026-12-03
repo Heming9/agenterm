@@ -76,4 +76,4 @@ Schema 和行为标注以所连接服务端的 `tools/list` 为准。管理访�
 
 ## 文件传输
 
-持久连接支持 `p2p_transfer_start`。多设备令牌须传入 `client_id`。`waiting_for_agent` 表示远端组件已注册。按 Agent 的实际执行环境运行对应私密脚本，再用脚本返回的 `executable` 路径查询状态，等到 `connected` 后开始复制。详见 [P2P 组件说明](../components/p2p-cli/README.md)。
+临时和持久连接均支持 `p2p_transfer_start`。多设备令牌须传入 `client_id`。`waiting_for_agent` 表示远端组件已注册。按 Agent 的实际执行环境运行对应私密脚本，再用脚本返回的 `executable` 路径查询状态，等到 `connected` 后开始复制。详见 [P2P 组件说明](../components/p2p-cli/README.md)。

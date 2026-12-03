@@ -70,10 +70,9 @@ func TestP2PDownloadsUseOneVerifiedManifestPerFrontend(t *testing.T) {
 	check(&frontend{p2pAssets: dir}, http.MethodGet, http.StatusOK)
 }
 
-func enableP2PTestClient(h *multiHarness, id string) {
+func setP2PTestArch(h *multiHarness, id string) {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	h.s.clients[id].info.Environment.P2P = true
 	h.s.clients[id].info.Environment.Arch = "amd64"
 }
 func registerTestP2P(encoded string) error {
@@ -107,7 +106,7 @@ func TestP2PStartWaitsForRegistrationAndReusesRoom(t *testing.T) {
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)
 	ws, id := h.connect(t, token, "p2p")
-	enableP2PTestClient(h, id)
+	setP2PTestArch(h, id)
 	received := make(chan protocol.Message, 1)
 	go func() {
 		for {
@@ -171,7 +170,7 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)
 	ws, id := h.connect(t, token, "signals")
-	enableP2PTestClient(h, id)
+	setP2PTestArch(h, id)
 	go serveTestDevice(ws, "signals", nil, nil)
 	result := h.call(t, token, "p2p_transfer_start", map[string]any{}, false).(map[string]any)
 	h.s.mu.Lock()
@@ -221,7 +220,7 @@ func TestP2PLiveRoomSurvivesSignalingCredentialExpiry(t *testing.T) {
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)
 	ws, id := h.connect(t, token, "long-lived")
-	enableP2PTestClient(h, id)
+	setP2PTestArch(h, id)
 	go serveTestDevice(ws, "long-lived", nil, nil)
 	first := h.call(t, token, "p2p_transfer_start", map[string]any{"client_id": id}, false).(map[string]any)
 	h.s.mu.Lock()
@@ -253,7 +252,7 @@ func TestP2PAgentIDUsesTokenSuffixAcrossConnections(t *testing.T) {
 	start := func(token string) (map[string]any, string) {
 		t.Helper()
 		ws, id := h.connect(t, token, "stable-agent-"+p2pRandom(4))
-		enableP2PTestClient(h, id)
+		setP2PTestArch(h, id)
 		go serveTestDevice(ws, "stable-agent", nil, nil)
 		return h.call(t, token, "p2p_transfer_start", map[string]any{"client_id": id}, false).(map[string]any), id
 	}
@@ -301,7 +300,7 @@ func TestP2PStartUsesRawTokenSuffixWithoutFormatValidation(t *testing.T) {
 			h.s.clientOwners = map[string]*clientOwner{secret: {controlKeyHash: sha256.Sum256([]byte("test-key"))}}
 			h.s.mu.Unlock()
 			ws, id := h.connect(t, encoded, "token-suffix")
-			enableP2PTestClient(h, id)
+			setP2PTestArch(h, id)
 			go serveTestDevice(ws, "token-suffix", nil, nil)
 			token := encoded
 			if opaque != "" {
@@ -326,7 +325,7 @@ func TestP2PBootstrapCompletionBeforeRegistrationReportsFailure(t *testing.T) {
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)
 	ws, id := h.connect(t, token, "bootstrap failure")
-	enableP2PTestClient(h, id)
+	setP2PTestArch(h, id)
 	go func() {
 		for {
 			var message protocol.Message
