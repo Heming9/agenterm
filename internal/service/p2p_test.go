@@ -177,7 +177,7 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 	room := h.s.p2pRooms[result["connection_id"].(string)]
 	local, remote, session := room.localToken, room.remoteToken, room.id
 	h.s.mu.Unlock()
-	request := func(method, action, credential, body string) int {
+	request := func(method, action, credential, body string) (int, http.Header) {
 		t.Helper()
 		r, _ := http.NewRequest(method, h.ts.URL+"/agenterm/p2p/v1/"+session+"/"+action, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+credential)
@@ -187,17 +187,31 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 		}
 		defer response.Body.Close()
 		_, _ = io.Copy(io.Discard, response.Body)
-		return response.StatusCode
+		return response.StatusCode, response.Header
 	}
 	body := `{"type":"offer","sdp":"v=0\r\na=candidate:1 1 udp 1 127.0.0.1 1 typ host\r\n"}`
 	for _, check := range []struct {
 		method, action, credential, body string
 		status                           int
+		code, allow                      string
 	}{
-		{"GET", "offer", "wrong", "", 401}, {"GET", "offer", result["local_client_id"].(string), "", 401}, {"GET", "offer", strings.TrimPrefix(result["local_client_id"].(string), "agent-"), "", 401}, {"GET", "offer", local, "", 204}, {"PUT", "offer", remote, body, 403}, {"PUT", "offer", local, body, 200}, {"PUT", "offer", local, body, 200}, {"PUT", "offer", local, strings.ReplaceAll(body, "127.0.0.1", "127.0.0.2"), 409}, {"GET", "offer", remote, "", 200}, {"PUT", "offer", local, strings.Repeat("x", 128<<10+1), 413},
+		{"GET", "offer", "wrong", "", 401, protocol.Unauthorized, ""},
+		{"GET", "offer", result["local_client_id"].(string), "", 401, protocol.Unauthorized, ""},
+		{"GET", "offer", strings.TrimPrefix(result["local_client_id"].(string), "agent-"), "", 401, protocol.Unauthorized, ""},
+		{"GET", "offer", local, "", 204, "", ""},
+		{"GET", "register", local, "", 405, protocol.MethodNotAllowed, "POST"},
+		{"POST", "offer", local, "", 405, protocol.MethodNotAllowed, "GET, PUT"},
+		{"PUT", "offer", remote, body, 403, protocol.P2PWrongRole, ""},
+		{"PUT", "offer", local, body + "{}", 400, protocol.P2PInvalidSignal, ""},
+		{"PUT", "offer", local, body, 200, "", ""},
+		{"PUT", "offer", local, body, 200, "", ""},
+		{"PUT", "offer", local, strings.ReplaceAll(body, "127.0.0.1", "127.0.0.2"), 409, protocol.P2PSignalConflict, ""},
+		{"GET", "offer", remote, "", 200, "", ""},
+		{"PUT", "offer", local, strings.Repeat("x", 128<<10+1), 413, protocol.PayloadTooLarge, ""},
 	} {
-		if status := request(check.method, check.action, check.credential, check.body); status != check.status {
-			t.Fatalf("%s %s=%d want %d", check.method, check.action, status, check.status)
+		status, header := request(check.method, check.action, check.credential, check.body)
+		if status != check.status || header.Get(protocol.ErrorCodeHeader) != check.code || header.Get("Allow") != check.allow {
+			t.Fatalf("%s %s: %d %v", check.method, check.action, status, header)
 		}
 	}
 	decoded, _ := protocol.Decode(token)
@@ -209,7 +223,7 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 	h.s.mu.Lock()
 	h.s.closeP2PClientLocked(h.s.clients[id], "test disconnect")
 	h.s.mu.Unlock()
-	if status := request("GET", "offer", local, ""); status != 401 {
+	if status, _ := request("GET", "offer", local, ""); status != 401 {
 		t.Fatal(status)
 	}
 	_ = decoded

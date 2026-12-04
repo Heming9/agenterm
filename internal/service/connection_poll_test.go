@@ -1,8 +1,8 @@
 package service
 
 import (
+	"agenterm/internal/protocol"
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,7 +49,7 @@ func TestMCPConnectionPollBoundsLegacyWaitWithRetainedRuntime(t *testing.T) {
 
 func TestMCPConnectionPollFailureIsNotAnEmptySnapshot(t *testing.T) {
 	state := &runtimeState{adminKey: "admin-test", clientURL: "ws://example.com/agenterm/client"}
-	c := &connectionPollControl{control: localControl{state}, waits: make(chan int, 1), failure: errors.New("runtime unavailable")}
+	c := &connectionPollControl{control: localControl{state}, waits: make(chan int, 1), failure: errorWithCode(protocol.RuntimeUnavailable, "runtime unavailable")}
 	front := &frontend{control: c, clientURL: state.clientURL}
 	ts := httptest.NewServer(front.routes(installerTestTag, nil))
 	defer ts.Close()

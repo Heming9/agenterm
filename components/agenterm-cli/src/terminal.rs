@@ -3,7 +3,10 @@ mod platform;
 pub(crate) use platform::Job;
 pub(crate) use platform::username;
 
-use crate::{protocol::Result, ui};
+use crate::{
+    protocol::{Result, error_code as code},
+    ui,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +23,29 @@ use std::{
 };
 
 const CAPACITY: usize = 1 << 20;
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for ApiError {
+    fn from(message: String) -> Self {
+        Self::new(code::CLIENT_OPERATION_FAILED, message)
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, ApiError>;
 
 pub fn shell() -> String {
     platform::shell()
@@ -72,6 +98,7 @@ struct State {
     command: String,
     command_id: String,
     code: Option<i32>,
+    error: Option<ApiError>,
     shell_code: i32,
     output: Vec<u8>,
     offset: u64,
@@ -140,20 +167,26 @@ struct Control {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| e.to_string())
+fn parse<T: serde::de::DeserializeOwned>(v: Value) -> ApiResult<T> {
+    serde_json::from_value(v).map_err(|e| ApiError::new(code::INVALID_REQUEST, e.to_string()))
 }
-fn valid_id(s: &str) -> Result<()> {
+fn valid_id(s: &str) -> ApiResult<()> {
     if !s.is_empty()
         && (s.trim().is_empty() || s.chars().count() > 64 || s.chars().any(char::is_control))
     {
-        return Err("invalid session_id: use 1–64 printable characters".into());
+        return Err(ApiError::new(
+            code::INVALID_REQUEST,
+            "invalid session_id: use 1–64 printable characters",
+        ));
     }
     Ok(())
 }
-fn wait_ms(n: u64) -> Result<Duration> {
+fn wait_ms(n: u64) -> ApiResult<Duration> {
     if n > 20000 {
-        Err("wait_ms must be between 0 and 20000".into())
+        Err(ApiError::new(
+            code::INVALID_REQUEST,
+            "wait_ms must be between 0 and 20000",
+        ))
     } else {
         Ok(Duration::from_millis(n))
     }
@@ -212,9 +245,9 @@ impl Manager {
             || self.inner.stopped.load(Ordering::SeqCst)
             || self.inner.closed.load(Ordering::SeqCst)
     }
-    pub fn dispatch(&self, value: Value, cancel: &AtomicBool) -> Result<Value> {
+    pub fn dispatch(&self, value: Value, cancel: &AtomicBool) -> ApiResult<Value> {
         if self.canceled(cancel) {
-            return Err("request canceled".into());
+            return Err(ApiError::new(code::REQUEST_CANCELED, "request canceled"));
         }
         let r: Request = parse(value)?;
         match r.method.as_str() {
@@ -225,7 +258,10 @@ impl Manager {
                 let _: Empty = parse(r.params)?;
                 self.list()
             }
-            _ => Err(format!("unknown client API method: {}", r.method)),
+            _ => Err(ApiError::new(
+                code::CAPABILITY_UNSUPPORTED,
+                format!("unknown client API method: {}", r.method),
+            )),
         }
     }
     fn prune(sessions: &mut BTreeMap<String, Arc<Terminal>>) {
@@ -241,15 +277,24 @@ impl Manager {
             }
         }
     }
-    fn lookup(&self, id: &str) -> Result<Arc<Terminal>> {
+    fn lookup(&self, id: &str) -> ApiResult<Arc<Terminal>> {
+        if id.is_empty() {
+            return Err(ApiError::new(
+                code::INVALID_REQUEST,
+                "session_id is required",
+            ));
+        }
         valid_id(id)?;
         let mut sessions = self.inner.sessions.lock().unwrap();
         Self::prune(&mut sessions);
-        sessions.get(id).cloned().ok_or("unknown session".into())
+        sessions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| ApiError::new(code::SESSION_NOT_FOUND, "unknown session"))
     }
-    fn execute(&self, a: Execute, cancel: &AtomicBool) -> Result<Value> {
+    fn execute(&self, a: Execute, cancel: &AtomicBool) -> ApiResult<Value> {
         if a.command.trim().is_empty() {
-            return Err("command is required".into());
+            return Err(ApiError::new(code::INVALID_REQUEST, "command is required"));
         }
         valid_id(&a.session_id)?;
         let wait = wait_ms(a.wait_ms.unwrap_or(10000))?;
@@ -257,7 +302,10 @@ impl Manager {
         if let Some(setup) = &a.setup {
             valid_id(&setup.session_id)?;
             if !a.session_id.is_empty() {
-                return Err("setup and session_id cannot be combined".into());
+                return Err(ApiError::new(
+                    code::INVALID_REQUEST,
+                    "setup and session_id cannot be combined",
+                ));
             }
             if setup.cwd.contains('\0')
                 || setup
@@ -265,31 +313,47 @@ impl Manager {
                     .iter()
                     .any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
             {
-                return Err("invalid cwd or environment".into());
+                return Err(ApiError::new(
+                    code::INVALID_REQUEST,
+                    "invalid cwd or environment",
+                ));
             }
         }
         let mut sessions = self.inner.sessions.lock().unwrap();
         Self::prune(&mut sessions);
         // Close races cannot admit a terminal after shutdown's cleanup pass.
         if self.inner.closed.load(Ordering::SeqCst) {
-            return Err("client is shutting down".into());
+            return Err(ApiError::new(
+                code::CLIENT_DISCONNECTED,
+                "client is shutting down",
+            ));
         }
         let mut id = a
             .setup
             .as_ref()
             .map(|s| s.session_id.clone())
             .unwrap_or_else(|| a.session_id.clone());
+        if !a.session_id.is_empty()
+            && sessions
+                .get(&id)
+                .is_some_and(|t| t.state.lock().unwrap().closed)
+        {
+            return Err(ApiError::new(code::SESSION_CLOSED, "session already ended"));
+        }
         let t = if let Some(t) = sessions
             .get(&id)
             .filter(|t| !t.state.lock().unwrap().closed)
         {
             if a.setup.is_some() {
-                return Err("session already exists".into());
+                return Err(ApiError::new(
+                    code::SESSION_EXISTS,
+                    "session already exists",
+                ));
             }
             t.clone()
         } else {
             if !a.session_id.is_empty() {
-                return Err("unknown session".into());
+                return Err(ApiError::new(code::SESSION_NOT_FOUND, "unknown session"));
             }
             if sessions
                 .values()
@@ -297,7 +361,10 @@ impl Manager {
                 .count()
                 >= 10
             {
-                return Err("session limit reached; try again later".into());
+                return Err(ApiError::new(
+                    code::SESSION_LIMIT_REACHED,
+                    "session limit reached; try again later",
+                ));
             }
             if id.is_empty() {
                 loop {
@@ -323,14 +390,21 @@ impl Manager {
             }
         };
         let mut state = t.state.lock().unwrap();
-        if state.active || state.stopping || state.closed {
-            return Err("session is busy or closed".into());
+        if state.closed {
+            return Err(ApiError::new(code::SESSION_CLOSED, "session already ended"));
+        }
+        if state.active || state.stopping {
+            return Err(ApiError::new(
+                code::SESSION_BUSY,
+                "session is busy or stopping",
+            ));
         }
         state.active = true;
         state.submitted = false;
         state.command = a.command.clone();
         state.command_id = command_id;
         state.code = None;
+        state.error = None;
         let command_id = state.command_id.clone();
         let cursor = state.offset + state.output.len() as u64;
         self.inner.reporter.started(&command_id, &a.command);
@@ -340,10 +414,12 @@ impl Manager {
         let worker = t.clone();
         std::thread::spawn(move || {
             if let Err(e) = worker.submit(&a.command) {
-                worker.reporter.output(
-                    &worker.state.lock().unwrap().command_id,
-                    format!("[Agenterm] {e}\n").as_bytes(),
-                );
+                let mut state = worker.state.lock().unwrap();
+                worker
+                    .reporter
+                    .output(&state.command_id, format!("[Agenterm] {e}\n").as_bytes());
+                state.error = Some(e.into());
+                drop(state);
                 worker.stop();
             }
         });
@@ -362,7 +438,7 @@ impl Manager {
                 break;
             }
             if self.canceled(cancel) {
-                return Err("request canceled".into());
+                return Err(ApiError::new(code::REQUEST_CANCELED, "request canceled"));
             }
             state = t
                 .changed
@@ -386,24 +462,33 @@ impl Manager {
         }
         Ok(result)
     }
-    fn read(&self, a: ReadRequest, cancel: &AtomicBool) -> Result<Value> {
+    fn read(&self, a: ReadRequest, cancel: &AtomicBool) -> ApiResult<Value> {
         let wait = wait_ms(a.wait_ms)?;
         let limit = a.max_bytes.unwrap_or(16384);
         if !(4..=65536).contains(&limit) {
-            return Err("max_bytes must be between 4 and 65536".into());
+            return Err(ApiError::new(
+                code::INVALID_REQUEST,
+                "max_bytes must be between 4 and 65536",
+            ));
         }
         let t = self.lookup(&a.session_id)?;
         let deadline = Instant::now() + wait;
         let mut state = t.state.lock().unwrap();
         loop {
             if self.canceled(cancel) {
-                return Err("request canceled".into());
+                return Err(ApiError::new(code::REQUEST_CANCELED, "request canceled"));
             }
             if !a.command_id.is_empty() && a.command_id != state.command_id {
-                return Err("session command changed".into());
+                return Err(ApiError::new(
+                    code::SESSION_COMMAND_CHANGED,
+                    "session command changed",
+                ));
             }
             if a.cursor > state.offset + state.output.len() as u64 {
-                return Err("cursor is beyond available output".into());
+                return Err(ApiError::new(
+                    code::INVALID_CURSOR,
+                    "cursor is beyond available output",
+                ));
             }
             if a.cursor < state.offset + state.output.len() as u64
                 || !state.active
@@ -419,7 +504,7 @@ impl Manager {
                 .0;
         }
     }
-    fn list(&self) -> Result<Value> {
+    fn list(&self) -> ApiResult<Value> {
         let mut sessions = self.inner.sessions.lock().unwrap();
         Self::prune(&mut sessions);
         let mut items = vec![];
@@ -439,18 +524,30 @@ impl Manager {
         items.sort_by_key(|(time, _)| *time);
         Ok(json!({"sessions":items.into_iter().map(|(_,v)|v).collect::<Vec<_>>()}))
     }
-    fn control(&self, a: Control, cancel: &AtomicBool) -> Result<Value> {
+    fn control(&self, a: Control, cancel: &AtomicBool) -> ApiResult<Value> {
         if a.session_id.is_empty() {
-            return Err("session_id is required".into());
+            return Err(ApiError::new(
+                code::INVALID_REQUEST,
+                "session_id is required",
+            ));
         }
         let wait = wait_ms(a.wait_ms.unwrap_or(1000))?;
         if (a.action == "input" && (a.input.is_none() || a.wait_ms.is_some()))
             || (a.action != "input" && a.input.is_some())
             || (a.action != "stop" && a.wait_ms.is_some())
         {
-            return Err("invalid control arguments".into());
+            return Err(ApiError::new(
+                code::INVALID_REQUEST,
+                "invalid control arguments",
+            ));
         }
         let t = self.lookup(&a.session_id)?;
+        if cfg!(windows) && a.action == "interrupt" {
+            return Err(ApiError::new(
+                code::CAPABILITY_UNSUPPORTED,
+                "unsupported session control",
+            ));
+        }
         match a.action.as_str() {
             "stop" => {
                 self.touch();
@@ -481,13 +578,16 @@ impl Manager {
                             .0;
                     }
                     if self.canceled(cancel) {
-                        return Err("request canceled".into());
+                        return Err(ApiError::new(code::REQUEST_CANCELED, "request canceled"));
                     }
                     if state.closed {
-                        return Err("session already ended".into());
+                        return Err(ApiError::new(code::SESSION_CLOSED, "session already ended"));
                     }
                     if !state.active {
-                        return Err("no command is running".into());
+                        return Err(ApiError::new(
+                            code::NO_COMMAND_RUNNING,
+                            "no command is running",
+                        ));
                     }
                 }
                 self.touch();
@@ -498,7 +598,10 @@ impl Manager {
                 }
                 Ok(json!({"ok":true}))
             }
-            _ => Err("unsupported session control".into()),
+            _ => Err(ApiError::new(
+                code::CAPABILITY_UNSUPPORTED,
+                "unsupported session control",
+            )),
         }
     }
     pub fn close(&self) {
@@ -561,6 +664,7 @@ impl Terminal {
                 command: String::new(),
                 command_id: String::new(),
                 code: None,
+                error: None,
                 shell_code: 0,
                 output: vec![],
                 offset: 0,
@@ -824,18 +928,27 @@ impl Terminal {
             }
         }
     }
-    fn snapshot(&self, s: &State, cursor: u64, limit: usize, pin: &str) -> Result<Value> {
+    fn snapshot(&self, s: &State, cursor: u64, limit: usize, pin: &str) -> ApiResult<Value> {
         if !pin.is_empty() && pin != s.command_id {
-            return Err("session command changed".into());
+            return Err(ApiError::new(
+                code::SESSION_COMMAND_CHANGED,
+                "session command changed",
+            ));
         }
         let total = s.offset + s.output.len() as u64;
         if cursor > total {
-            return Err("cursor is beyond available output".into());
+            return Err(ApiError::new(
+                code::INVALID_CURSOR,
+                "cursor is beyond available output",
+            ));
         }
         let begin = cursor.max(s.offset);
         let start = (begin - s.offset) as usize;
         if start < s.output.len() && (s.output[start] & 0xc0) == 0x80 {
-            return Err("cursor is not a UTF-8 boundary".into());
+            return Err(ApiError::new(
+                code::INVALID_CURSOR,
+                "cursor is not a UTF-8 boundary",
+            ));
         }
         let mut end = (start + limit).min(s.output.len());
         while end < s.output.len() && (s.output[end] & 0xc0) == 0x80 {
@@ -844,6 +957,10 @@ impl Terminal {
         let mut result = json!({"session_id":self.id,"command_id":s.command_id,"status":s.status(),"output":String::from_utf8_lossy(&s.output[start..end]),"next_cursor":s.offset+end as u64,"has_more":end<s.output.len()});
         if let Some(code) = s.code {
             result["exit_code"] = json!(code);
+        }
+        if let Some(error) = &s.error {
+            result["error"] = json!(error.message);
+            result["error_code"] = json!(error.code);
         }
         if cursor < s.offset {
             result["truncated"] = json!(true);
@@ -858,7 +975,7 @@ mod tests {
     fn manager() -> Manager {
         Manager::new(Arc::new(AtomicBool::new(false)))
     }
-    fn call(m: &Manager, method: &str, params: Value) -> Result<Value> {
+    fn call(m: &Manager, method: &str, params: Value) -> ApiResult<Value> {
         m.dispatch(
             json!({"method":method,"params":params}),
             &AtomicBool::new(false),

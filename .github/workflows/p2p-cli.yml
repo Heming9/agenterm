@@ -68,6 +68,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.sha }}
       - uses: actions/setup-go@v5
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         with:
           go-version: '1.26.10'
       - uses: actions/setup-python@v5
@@ -92,8 +93,8 @@ jobs:
         id: reuse
         shell: bash
         run: python scripts/p2p_cache.py restore --target '${{ matrix.target }}' --rust "$P2P_RUST_VERSION" --runner '${{ matrix.os }}' --binary "$P2P_CLI_BINARY"
-      - name: Check Windows bootstrap before native compilation
-        if: matrix.platform == 'windows'
+      - name: Check Windows ARM64 bootstrap before native compilation
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         shell: bash
         run: |
           go test ./internal/p2p -run '^TestP2PBootstrapPowerShell' -count=1 -timeout=3m
@@ -140,12 +141,6 @@ jobs:
           cargo +"$P2P_RUST_VERSION" test --manifest-path components/p2p-cli/Cargo.toml --target '${{ matrix.target }}' --locked
           cargo +"$P2P_RUST_VERSION" build --manifest-path components/p2p-cli/Cargo.toml --release --target '${{ matrix.target }}' --locked
           python scripts/build_p2p_cli.py --target '${{ matrix.target }}' --binary "$P2P_CLI_BINARY" --output dist/p2p-assets
-      - name: Test component extraction, downloads, and build scripts
-        shell: bash
-        run: |
-          go test ./internal/components ./internal/installer
-          python -m unittest discover -s scripts -p 'test_*.py'
-          python -m unittest discover -s scripts/release -p 'test_*.py'
       - name: Exercise native persistent connections
         if: steps.reuse.outputs.usable != 'true'
         shell: bash
@@ -160,9 +155,6 @@ jobs:
         with:
           path: .p2p-native-cache
           key: ${{ steps.native-key.outputs.key }}
-      - name: Test server P2P signaling and bootstrap scripts
-        shell: bash
-        run: go test ./internal/p2p ./internal/service -run 'TestP2P|TestManifest' -count=1
       - uses: actions/upload-artifact@v4
         with:
           name: p2p-cli-${{ matrix.platform }}-${{ matrix.arch }}

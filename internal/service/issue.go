@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"time"
 
-	"agenterm/internal/i18n"
 	"agenterm/internal/protocol"
 )
 
@@ -14,11 +13,11 @@ const maxInvitationTimeoutSeconds int64 = (1<<63 - 1) / int64(time.Second)
 func (s *runtimeState) createClientMode(owner string, args createClientArgs) (map[string]any, error) {
 	multiDevice, timeoutSeconds := args.MultiDevice, args.TimeoutSeconds
 	if timeoutSeconds < 1 || timeoutSeconds > maxInvitationTimeoutSeconds {
-		return nil, i18n.NewError("invitation.timeout.invalid", maxInvitationTimeoutSeconds)
+		return nil, localizedError(protocol.InvalidRequest, "invitation.timeout.invalid", maxInvitationTimeoutSeconds)
 	}
 	temporaryOnly := args.ConnectionMode == protocol.TemporaryConnectionMode
 	if args.ConnectionMode != "" && !temporaryOnly {
-		return nil, i18n.NewError("mcp.connection.mode.invalid")
+		return nil, localizedError(protocol.InvalidRequest, "mcp.connection.mode.invalid")
 	}
 	secret := randomBytes(protocol.TokenSecretSize)
 	controlKey := randomBytes(32)
@@ -32,11 +31,11 @@ func (s *runtimeState) createClientMode(owner string, args createClientArgs) (ma
 	s.cleanupTokensLocked(time.Now())
 	if s.maxClientsPerIP > 0 {
 		if owner == "" {
-			return nil, i18n.NewError("client.ip.invalid")
+			return nil, localizedError(protocol.InvalidClientIP, "client.ip.invalid")
 		}
 		online, occupied := s.slotsForIP(owner)
 		if occupied >= s.maxClientsPerIP {
-			return nil, i18n.NewError("client.ip.limit.reached")
+			return nil, connectionLimitError()
 		}
 		s.trimPending(owner, s.maxClientsPerIP-online-1)
 	}

@@ -1,0 +1,5 @@
+{
+  "fps": 30,
+  "scenes": [0, 84, 156, 246, 342, 450],
+  "beats": {"question": 3, "promise": 30, "send": 146, "accept": 200, "connected": 213, "check": 251, "result": 284, "resolve": 354}
+}

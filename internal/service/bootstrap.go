@@ -119,12 +119,12 @@ func (s *runtimeState) checkRuntimeSettings(_ context.Context, requested runtime
 		}
 		if !matches {
 			if name == "server-socket" {
-				return false, errors.New("instance uses different internal IPC paths; use the restart command to recreate it")
+				return false, errorWithCode(protocol.RuntimeSettingsConflict, "instance uses different internal IPC paths; use the restart command to recreate it")
 			}
 			if name == "passwd" {
-				return false, &controlError{Status: http.StatusConflict, Message: "running runtime has a different management key; use the restart command to change it (existing connections and memory state will be lost)"}
+				return false, errorWithCode(protocol.RuntimeSettingsConflict, "running runtime has a different management key; use the restart command to change it (existing connections and memory state will be lost)")
 			}
-			return false, &controlError{Status: http.StatusConflict, Message: fmt.Sprintf("running runtime has a different -%s setting; use the restart command to change it (existing connections and memory state will be lost)", name)}
+			return false, errorWithCode(protocol.RuntimeSettingsConflict, fmt.Sprintf("running runtime has a different -%s setting; use the restart command to change it (existing connections and memory state will be lost)", name))
 		}
 	}
 	return true, nil
@@ -264,7 +264,7 @@ func ensureRuntime(ctx context.Context, socket string, options *runtimeLaunchOpt
 		if errors.As(err, &incompatible) {
 			return runtimeConfig{}, err
 		}
-		if errors.As(err, &apiError) {
+		if errors.As(err, &apiError) && apiError.Code != protocol.RuntimeUnavailable {
 			_ = cmd.Process.Signal(os.Interrupt)
 			return runtimeConfig{}, err
 		}

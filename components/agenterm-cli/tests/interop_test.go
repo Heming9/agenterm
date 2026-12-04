@@ -160,7 +160,7 @@ func (f *fixture) nextPeer() {
 	}
 	_ = f.peer.SetReadDeadline(time.Now().Add(5 * time.Second))
 }
-func (f *fixture) call(method string, params any) map[string]any {
+func (f *fixture) request(method string, params any) protocol.Message {
 	f.t.Helper()
 	f.sequence++
 	id := fmt.Sprint(f.sequence)
@@ -173,8 +173,17 @@ func (f *fixture) call(method string, params any) map[string]any {
 	if err := f.peer.ReadJSON(&reply); err != nil {
 		f.t.Fatal(err)
 	}
-	if reply.ID != id || reply.Type != "api_result" || reply.Error != "" {
+	if reply.ID != id || reply.Type != "api_result" {
 		f.t.Fatalf("bad response: %+v", reply)
+	}
+	return reply
+}
+
+func (f *fixture) call(method string, params any) map[string]any {
+	f.t.Helper()
+	reply := f.request(method, params)
+	if reply.Error != "" || reply.ErrorCode != "" {
+		f.t.Fatalf("unexpected terminal error: %+v", reply)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(reply.Data, &data); err != nil {
@@ -198,6 +207,10 @@ func TestRustCLIProtocol(t *testing.T) {
 			f.peer.SetPongHandler(func(value string) error { pong = value == "probe"; return nil })
 			if err := f.peer.WriteControl(websocket.PingMessage, []byte("probe"), time.Now().Add(time.Second)); err != nil {
 				t.Fatal(err)
+			}
+			missing := f.request("read", map[string]any{"session_id": "missing"})
+			if missing.ErrorCode != protocol.SessionNotFound || missing.Error == "" || len(missing.Data) != 0 {
+				t.Fatalf("terminal RPC did not return a typed reason: %+v", missing)
 			}
 			first := f.call("execute", map[string]any{"command": shell("export PROTOTYPE=kept; printf '你好\\n'", "$env:PROTOTYPE='kept'; Write-Output '你好'"), "setup": map[string]any{"session_id": "persistent"}})
 			if !pong || first["status"] != "idle" || !strings.Contains(first["output"].(string), "你好") {
@@ -226,6 +239,10 @@ func TestRustCLIProtocol(t *testing.T) {
 			}
 			if f.call("control", map[string]any{"session_id": id, "action": "stop"})["status"] != "closed" {
 				t.Fatal("session did not stop")
+			}
+			closed := f.request("execute", map[string]any{"session_id": id, "command": "echo hello"})
+			if closed.ErrorCode != protocol.SessionClosed {
+				t.Fatalf("terminal RPC did not distinguish a closed session: %+v", closed)
 			}
 			// A broken transport must preserve a named shell and resume credential.
 			_ = f.peer.Close()

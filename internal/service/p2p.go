@@ -46,6 +46,7 @@ type p2pStartResult struct {
 	ShellScript      string                  `json:"shell_script,omitempty"`
 	PowershellScript string                  `json:"powershell_script,omitempty"`
 	Error            string                  `json:"error,omitempty"`
+	ErrorCode        string                  `json:"error_code,omitempty"`
 	Diagnostic       *protocol.P2PDiagnostic `json:"diagnostic,omitempty"`
 	Retryable        bool                    `json:"retryable,omitempty"`
 }
@@ -87,6 +88,7 @@ func (s *runtimeState) closeP2PClientLocked(c *client, reason string) {
 		if room.client == c && !room.closed {
 			room.closed = true
 			room.error = reason
+			room.diagnostic = &protocol.P2PDiagnostic{Stage: "remote_bootstrap", Message: reason, ErrorCode: protocol.ClientDisconnected}
 			room.notify()
 		}
 	}
@@ -119,6 +121,10 @@ func p2pConfig(base string, room *p2pRoom, remote bool) json.RawMessage {
 
 func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStartData, error) {
 	s.mu.Lock()
+	if !s.validSecretLocked(in.Secret) {
+		s.mu.Unlock()
+		return p2pStartData{}, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
+	}
 	c, err := s.targetClientLocked(in.Secret, in.ClientID)
 	if err != nil {
 		s.mu.Unlock()
@@ -147,7 +153,7 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 	if room == nil {
 		if len(s.p2pRooms) >= 1024 {
 			s.mu.Unlock()
-			return p2pStartData{}, errors.New("P2P connection limit reached")
+			return p2pStartData{}, errorWithCode(protocol.P2PRoomLimitReached, "P2P room limit reached")
 		}
 		var agentID string
 		for encoded, secret := range s.tokens {
@@ -175,10 +181,10 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 			s.mu.Lock()
 			room.closed = true
 			room.error = "cannot start remote P2P component"
-			room.diagnostic = &protocol.P2PDiagnostic{Stage: "remote_launch", Message: room.error}
+			room.diagnostic = &protocol.P2PDiagnostic{Stage: "remote_launch", Message: room.error, ErrorCode: protocol.ClientDisconnected}
 			room.notify()
 			s.mu.Unlock()
-			return p2pStartData{Diagnostic: &protocol.P2PDiagnostic{Stage: "remote_launch", Message: "cannot start remote P2P component"}}, nil
+			return p2pStartData{Diagnostic: room.diagnostic}, nil
 		}
 	}
 	// Wait only for registration. Waiting for ICE here would deadlock the Agent bootstrap.
@@ -227,9 +233,12 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		}
 	}
 	if status, err := s.authorize(in.Identity.request(), valid); err != nil {
-		return p2pSignalResult{}, &controlError{Status: status, Message: err.Error()}
+		return p2pSignalResult{}, authControlError(status, err)
 	}
-	if in.Action == "register" && in.Method == http.MethodPost {
+	if in.Action == "register" {
+		if in.Method != http.MethodPost {
+			return p2pSignalResult{}, methodNotAllowed("POST")
+		}
 		id := room.localID
 		if remote {
 			id = room.remoteID
@@ -244,7 +253,7 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		return p2pSignalResult{Status: 200, Body: body}, nil
 	}
 	if in.Action != "offer" && in.Action != "answer" {
-		return p2pSignalResult{}, &controlError{Status: 404, Message: "unknown P2P signaling action"}
+		return p2pSignalResult{}, errorWithCode(protocol.NotFound, "unknown P2P signaling action")
 	}
 	field := &room.offer
 	if in.Action == "answer" {
@@ -258,7 +267,7 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		return p2pSignalResult{Status: 200, Body: *field}, nil
 	case http.MethodPut:
 		if (in.Action == "offer" && remote) || (in.Action == "answer" && !remote) {
-			return p2pSignalResult{}, &controlError{Status: 403, Message: "wrong P2P negotiation role"}
+			return p2pSignalResult{}, errorWithCode(protocol.P2PWrongRole, "wrong P2P negotiation role")
 		}
 		var signal struct {
 			Type string `json:"type"`
@@ -266,17 +275,17 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		}
 		decoder := json.NewDecoder(bytes.NewReader(in.Body))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&signal) != nil || signal.Type != in.Action || !strings.HasPrefix(signal.SDP, "v=0") || !strings.Contains(signal.SDP, "a=candidate:") {
-			return p2pSignalResult{}, errors.New("invalid P2P SDP")
+		if decoder.Decode(&signal) != nil || decoder.Decode(new(any)) != io.EOF || signal.Type != in.Action || !strings.HasPrefix(signal.SDP, "v=0") || !strings.Contains(signal.SDP, "a=candidate:") {
+			return p2pSignalResult{}, errorWithCode(protocol.P2PInvalidSignal, "invalid P2P SDP")
 		}
 		encoded, _ := json.Marshal(signal)
 		if *field != nil && !bytes.Equal(*field, encoded) {
-			return p2pSignalResult{}, &controlError{Status: 409, Message: "P2P SDP already published"}
+			return p2pSignalResult{}, errorWithCode(protocol.P2PSignalConflict, "P2P SDP already published")
 		}
 		*field = encoded
 		return p2pSignalResult{Status: 200}, nil
 	default:
-		return p2pSignalResult{}, &controlError{Status: 405, Message: "method not allowed"}
+		return p2pSignalResult{}, methodNotAllowed("GET, PUT")
 	}
 }
 
@@ -286,12 +295,12 @@ func (s *frontend) p2pHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/p2p/")
 	if strings.HasPrefix(path, "downloads/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.WriteHeader(405)
+			writeControlError(w, methodNotAllowed("GET, HEAD"))
 			return
 		}
 		manifest, err := s.p2pManifest()
 		if err != nil {
-			http.Error(w, "P2P assets unavailable", http.StatusServiceUnavailable)
+			writeControlError(w, errorWithCode(protocol.P2PComponentsUnavailable, "P2P assets unavailable"))
 			return
 		}
 		file := strings.TrimPrefix(path, "downloads/")
@@ -308,25 +317,27 @@ func (s *frontend) p2pHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		http.NotFound(w, r)
+		writeNotFound(w)
 		return
 	}
 	parts := strings.Split(path, "/")
 	if len(parts) != 3 || parts[0] != "v1" || len(parts[1]) != 32 {
-		http.NotFound(w, r)
+		writeNotFound(w)
 		return
 	}
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if r.Header.Get("Authorization") != "Bearer "+token {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		writeControlError(w, errorWithCode(protocol.Unauthorized, "unauthorized"))
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
 	if err != nil {
-		http.Error(w, "signaling body too large", http.StatusRequestEntityTooLarge)
+		writeControlError(w, invalidRequestBody(err))
 		return
 	}
-	if len(body) == 0 {
+	// Invalid envelopes cannot be embedded in a JSON control request. Leave
+	// them empty so the runtime still authenticates before rejecting an SDP.
+	if !json.Valid(body) {
 		body = nil
 	}
 	out, err := controlCall[p2pSignalResult](r.Context(), s.control, "p2p/signal", p2pSignalInput{Identity: requestIdentity{Header: r.Header, RemoteAddr: r.RemoteAddr}, Session: parts[1], Token: token, Action: parts[2], Method: r.Method, Body: body})
@@ -358,11 +369,12 @@ func (s *frontend) p2pManifest() (p2p.Manifest, error) {
 func (s *frontend) p2pTransferStart(ctx context.Context, secret string, args p2pStartArgs) (p2pStartResult, error) {
 	manifest, err := s.p2pManifest()
 	if err != nil {
-		return p2pFailureResult(&protocol.P2PDiagnostic{Stage: "server_components", Message: err.Error()}, false), nil
+		return p2pFailureResult(&protocol.P2PDiagnostic{Stage: "server_components", Message: "P2P assets unavailable", ErrorCode: protocol.P2PComponentsUnavailable}, false), nil
 	}
 	data, err := controlCall[p2pStartData](ctx, s.control, "p2p/start", p2pStartInput{Secret: secret, ClientID: args.ClientID, Manifest: manifest})
 	if err != nil {
-		return p2pStartResult{}, err
+		failure := publicControlError(err)
+		return p2pFailureResult(&protocol.P2PDiagnostic{Stage: "runtime_request", Message: failure.Message, ErrorCode: failure.Code}, false), nil
 	}
 	if data.Diagnostic != nil {
 		return p2pFailureResult(data.Diagnostic, data.Pending), nil
@@ -372,9 +384,16 @@ func (s *frontend) p2pTransferStart(ctx context.Context, secret string, args p2p
 }
 
 func p2pFailureResult(diagnostic *protocol.P2PDiagnostic, pending bool) p2pStartResult {
-	state, prefix := "failed", "P2P initialization failed"
+	state, prefix, code := "failed", "P2P initialization failed", diagnostic.ErrorCode
 	if pending {
-		state, prefix = "initializing", "P2P initialization pending"
+		state, prefix, code = "initializing", "P2P initialization pending", protocol.P2PInitializing
+	} else if code == "" {
+		switch diagnostic.Stage {
+		case "remote_platform":
+			code = protocol.CapabilityUnsupported
+		default:
+			code = protocol.P2PBootstrapFailed
+		}
 	}
-	return p2pStartResult{State: state, Error: fmt.Sprintf("%s [%s]: %s", prefix, diagnostic.Stage, diagnostic.Message), Diagnostic: diagnostic, Retryable: pending}
+	return p2pStartResult{State: state, Error: fmt.Sprintf("%s [%s]: %s", prefix, diagnostic.Stage, diagnostic.Message), ErrorCode: code, Diagnostic: diagnostic, Retryable: pending || code == protocol.P2PRoomLimitReached || code == protocol.RequestQueueFull}
 }

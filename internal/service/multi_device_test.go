@@ -257,6 +257,12 @@ func TestMultiDeviceTokenReuseAndQuota(t *testing.T) {
 			t.Fatalf("quota: %v %v", resp, err)
 		}
 		resp.Body.Close()
+		if code := resp.Header.Get(protocol.ErrorCodeHeader); code != protocol.ConnectionLimitReached {
+			t.Fatalf("quota rejection returned error code %q", code)
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Retry-After") != "" {
+			t.Fatal("quota rejection must be uncached and must not claim a known cooldown")
+		}
 	}
 	decoded, _ := protocol.Decode(token)
 	h.s.mu.Lock()

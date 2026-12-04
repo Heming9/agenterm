@@ -1,4 +1,4 @@
-use crate::protocol::{Address, Result};
+use crate::protocol::{Address, Result, describe_error, error_code as code};
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use std::{
@@ -49,8 +49,9 @@ pub fn open_private(p: &std::path::Path) -> Result<File> {
     o.open(p).map_err(|e| e.to_string())
 }
 pub fn lock(a: &Address) -> Result<File> {
-    let dir = directory()?.join("locks");
-    private_dir(&dir)?;
+    let storage_error = |message: String| describe_error(code::LOCAL_STORAGE_ERROR, &message);
+    let dir = directory().map_err(storage_error)?.join("locks");
+    private_dir(&dir).map_err(storage_error)?;
     let host = a.host.trim_end_matches('.').to_ascii_lowercase();
     let host = if host.contains(':') {
         format!("[{host}]")
@@ -63,13 +64,22 @@ pub fn lock(a: &Address) -> Result<File> {
     }
     let digest = Sha256::digest(key.as_bytes());
     let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let f = open_private(&dir.join(format!("{key}.lock")))?;
-    f.try_lock_exclusive().map_err(|_| {
-        crate::ui::text(
-            "Client is already connected to this server.",
-            "客户端已连接到此服务器。",
-        )
-        .to_string()
+    let f = open_private(&dir.join(format!("{key}.lock"))).map_err(storage_error)?;
+    FileExt::try_lock_exclusive(&f).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::WouldBlock
+            || error.raw_os_error().is_some()
+                && error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+        {
+            describe_error(
+                code::CLIENT_ALREADY_CONNECTED,
+                crate::ui::text(
+                    "Client is already connected to this server.",
+                    "客户端已连接到此服务器。",
+                ),
+            )
+        } else {
+            storage_error(error.to_string())
+        }
     })?;
     Ok(f)
 }

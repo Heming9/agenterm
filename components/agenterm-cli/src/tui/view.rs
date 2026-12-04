@@ -30,7 +30,9 @@ impl Palette {
     fn status(self, state: State) -> Style {
         match state {
             State::Connected => self.text(colors::SUCCESS),
-            State::Connecting | State::Reconnecting(_) => self.text(colors::WARNING),
+            State::Connecting | State::Reconnecting(_) | State::WaitingForConnectionSlot => {
+                self.text(colors::WARNING)
+            }
             _ => self.text(colors::SECONDARY),
         }
     }
@@ -58,6 +60,7 @@ impl App {
             State::Reconnecting(delay) => {
                 tr("connection.retry.status").replace("%d", &delay.to_string())
             }
+            State::WaitingForConnectionSlot => tr("connection.waiting_for_slot.status").into(),
         }
     }
     pub(super) fn header(&self) -> String {

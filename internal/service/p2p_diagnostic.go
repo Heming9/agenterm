@@ -46,6 +46,17 @@ func sanitizeP2PDiagnostic(s *runtimeState, room *p2pRoom, input *protocol.P2PDi
 	default:
 		diagnostic.Stage = "remote_bootstrap"
 	}
+	switch diagnostic.ErrorCode {
+	case protocol.Unauthorized, protocol.AuthRateLimited, protocol.RateLimited, protocol.InvalidRequest,
+		protocol.RequestTimeout, protocol.InvalidResponse, protocol.P2PInvalidSignal,
+		protocol.P2PWrongRole, protocol.P2PSignalConflict, protocol.RuntimeUnavailable, protocol.RuntimeIncompatible,
+		protocol.ServiceUnavailable, protocol.NetworkError, protocol.TLSHandshakeFailed, protocol.P2POperationFailed,
+		protocol.RequestCanceled, protocol.ClientDisconnected, protocol.Forbidden, protocol.NotFound,
+		protocol.PayloadTooLarge, protocol.InternalError, protocol.RequestQueueFull, protocol.CapabilityUnsupported,
+		protocol.P2PBootstrapFailed:
+	default:
+		diagnostic.ErrorCode = ""
+	}
 	diagnostic.Message = redact(diagnostic.Message)
 	if len(diagnostic.Message) > 1024 {
 		diagnostic.Message = string([]rune(diagnostic.Message)[:min(256, utf8.RuneCountInString(diagnostic.Message))])

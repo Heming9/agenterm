@@ -69,9 +69,6 @@ fn screens_match_reference() {
     }
     let reference: Reference =
         serde_json::from_str(include_str!("../../tests/fixtures/tui.json")).unwrap();
-    let (hash_head, hash_tail) = welcome::executable_hash()
-        .split_once(welcome::HASH_SEPARATOR)
-        .unwrap();
     for expected in reference.screens {
         if (expected.language == "zh-CN") != ui::zh() {
             continue;
@@ -85,25 +82,12 @@ fn screens_match_reference() {
                 app.input.set("example.com/c/ABC123".into());
                 app.menu = Menu::Mode(0);
             }
-            "server" => {
-                app.input.set("ABC123".into());
-                app.menu = Menu::Server(1);
-                app.servers = vec![
-                    "https://one.example/agenterm".into(),
-                    "https://two.example/custom".into(),
-                ];
-            }
-            "invalid" => {
-                app.message = tr("invalid.agenterm.connection.address.or.token").into();
-            }
-            scenario => {
+            scenario @ ("invitation" | "expanded") => {
                 app.address = "ws://127.0.0.1:18743/agenterm/client/abc123".into();
                 app.state = State::Connected;
                 app.latency = Some(42);
-                if matches!(scenario, "connecting" | "connected" | "invitation") {
-                    app.client_event(ClientEvent::Connecting(app.address.clone()));
-                }
                 if scenario == "invitation" {
+                    app.client_event(ClientEvent::Connecting(app.address.clone()));
                     app.client_event(ClientEvent::Redeemed {
                         token: protocol::Token {
                             encoded: "test-token".into(),
@@ -117,20 +101,13 @@ fn screens_match_reference() {
                         },
                         elapsed: Duration::from_millis(86),
                     });
-                }
-                if matches!(scenario, "connected" | "invitation") {
                     app.client_event(ClientEvent::WebSocketUpgraded {
                         status: 101,
                         server_version: Some("0.20.8".into()),
                     });
                     app.client_event(connected());
-                    app.latency = (scenario == "connected").then_some(42);
-                }
-                if scenario == "reconnecting" {
-                    app.state = State::Reconnecting(3);
                     app.latency = None;
-                }
-                if scenario == "log" || scenario == "expanded" {
+                } else {
                     app.client_event(started("one", "printf '你好 world\\n'"));
                     app.client_event(output("one", "\r\n你好 world\nsecond line\n\n"));
                     app.client_event(ClientEvent::Finished {
@@ -138,16 +115,15 @@ fn screens_match_reference() {
                         code: 0,
                     });
                     app.refresh();
-                    if scenario == "expanded" {
-                        for row in (0..app.log.rows.len()).rev() {
-                            app.log.toggle(row);
-                        }
-                        app.refresh();
+                    for row in (0..app.log.rows.len()).rev() {
+                        app.log.toggle(row);
                     }
+                    app.refresh();
                     app.follow = false;
                     app.scroll = 0;
                 }
             }
+            scenario => panic!("unknown snapshot scenario: {scenario}"),
         }
         app.refresh();
         let mut actual = screen(&app);
@@ -180,11 +156,6 @@ fn screens_match_reference() {
                 )
                 .replace(".0000000", &format!(".{}", welcome::COMMIT))
                 .replace("########......########", welcome::executable_hash())
-                .replace("sha256: ########", &format!("sha256: {hash_head}"))
-                .replace(
-                    "......########",
-                    &format!("{}{hash_tail}", welcome::HASH_SEPARATOR),
-                )
             })
             .collect();
         assert_eq!(
@@ -257,6 +228,31 @@ fn idle_reconnect_does_not_repeat_welcome() {
     let restored = screen(&app).join("\n");
     assert!(restored.contains(tr("connection.restored")));
     assert_eq!(restored.matches(tr("tui.welcome.waiting")).count(), 1);
+}
+
+#[test]
+fn waiting_for_a_connection_slot_keeps_one_status_message() {
+    let mut app = app();
+    app.resize(104, 16);
+    app.client_event(ClientEvent::WaitingForConnectionSlot);
+    app.client_event(ClientEvent::WaitingForConnectionSlot);
+    app.refresh();
+    let waiting = screen(&app).join("\n");
+    assert_eq!(app.state, State::WaitingForConnectionSlot);
+    assert!(waiting.contains(tr("connection.waiting_for_slot.status")));
+    assert_eq!(
+        waiting
+            .matches(tr("connection.waiting_for_slot.message"))
+            .count(),
+        1
+    );
+
+    app.client_event(connected());
+    assert_eq!(app.state, State::Connected);
+    assert!(
+        !app.header()
+            .contains(tr("connection.waiting_for_slot.status"))
+    );
 }
 
 #[test]

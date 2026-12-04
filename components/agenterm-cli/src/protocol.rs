@@ -5,6 +5,47 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const WIRE_VERSION: &str = env!("AGENTERM_WIRE_VERSION");
 pub const CONNECTION_MODE_HEADER: &str = "x-agenterm-connection-mode";
 pub const TEMPORARY_CONNECTION_MODE: &str = "temporary";
+pub const ERROR_CODE_HEADER: &str = "x-agenterm-error-code";
+pub mod error_code {
+    pub const INVALID_REQUEST: &str = "invalid_request";
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    pub const INVALID_INVITATION: &str = "invalid_invitation";
+    pub const AUTH_RATE_LIMITED: &str = "auth_rate_limited";
+    pub const RATE_LIMITED: &str = "rate_limited";
+    pub const CONNECTION_LIMIT_REACHED: &str = "connection_limit_reached";
+    pub const TEMPORARY_MODE_REQUIRED: &str = "temporary_mode_required";
+    pub const CLIENT_VERSION_INCOMPATIBLE: &str = "client_version_incompatible";
+    pub const RUNTIME_INCOMPATIBLE: &str = "runtime_incompatible";
+    pub const RUNTIME_UNAVAILABLE: &str = "runtime_unavailable";
+    pub const CLIENT_DISCONNECTED: &str = "client_disconnected";
+    pub const CLIENT_CLOSED: &str = "client_closed";
+    pub const CAPABILITY_UNSUPPORTED: &str = "capability_unsupported";
+    pub const REQUEST_QUEUE_FULL: &str = "request_queue_full";
+    pub const DUPLICATE_REQUEST: &str = "duplicate_request";
+    pub const REQUEST_CANCELED: &str = "request_canceled";
+    pub const REQUEST_TIMEOUT: &str = "request_timeout";
+    pub const INVALID_RESPONSE: &str = "invalid_response";
+    pub const CLIENT_OPERATION_FAILED: &str = "client_operation_failed";
+    pub const SESSION_NOT_FOUND: &str = "session_not_found";
+    pub const SESSION_EXISTS: &str = "session_exists";
+    pub const SESSION_BUSY: &str = "session_busy";
+    pub const SESSION_CLOSED: &str = "session_closed";
+    pub const SESSION_LIMIT_REACHED: &str = "session_limit_reached";
+    pub const SESSION_COMMAND_CHANGED: &str = "session_command_changed";
+    pub const NO_COMMAND_RUNNING: &str = "no_command_running";
+    pub const INVALID_CURSOR: &str = "invalid_cursor";
+    pub const P2P_BOOTSTRAP_FAILED: &str = "p2p_bootstrap_failed";
+    pub const SERVICE_UNAVAILABLE: &str = "service_unavailable";
+    pub const NETWORK_ERROR: &str = "network_error";
+    pub const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
+    pub const CLIENT_ALREADY_CONNECTED: &str = "client_already_connected";
+    pub const LOCAL_STORAGE_ERROR: &str = "local_storage_error";
+}
+
+pub fn describe_error(code: &str, message: &str) -> String {
+    format!("{message} [{code}]")
+}
+
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug)]

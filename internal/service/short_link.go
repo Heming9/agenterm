@@ -48,7 +48,7 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-"+shortLinkScriptHash+"'; base-uri 'none'; frame-ancestors 'none'")
 	pageURL, err := connectionPageURL(entry.Token, code)
 	if err != nil {
-		http.Error(w, "Invalid connection endpoint", http.StatusInternalServerError)
+		writeStatusError(w, http.StatusInternalServerError, "Invalid connection endpoint")
 		return
 	}
 	shell, windows := installCommandsForURL(pageURL)
@@ -82,7 +82,7 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 		Remaining                         int64
 		CLIURL                            template.URL
 	}{windows, shell, entry.Token, version.Current, lang, shortLinkTexts[lang], label, fallback, remaining, template.URL(cliURL)}); err != nil {
-		http.Error(w, "Unable to render invitation page", http.StatusInternalServerError)
+		writeStatusError(w, http.StatusInternalServerError, "Unable to render invitation page")
 		return
 	}
 	body := rendered.Bytes()
@@ -92,7 +92,7 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 		_, writeErr := writer.Write(body)
 		closeErr := writer.Close()
 		if writeErr != nil || closeErr != nil {
-			http.Error(w, "Unable to compress invitation page", http.StatusInternalServerError)
+			writeStatusError(w, http.StatusInternalServerError, "Unable to compress invitation page")
 			return
 		}
 		body = compressed.Bytes()

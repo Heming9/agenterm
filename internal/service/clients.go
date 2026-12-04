@@ -1,7 +1,6 @@
 package service
 
 import (
-	"agenterm/internal/i18n"
 	"agenterm/internal/protocol"
 	"context"
 	"crypto/rand"
@@ -30,7 +29,7 @@ func (s *runtimeState) closeClients(ctx context.Context, secret string, ids []st
 	s.mu.Lock()
 	if !s.validSecretLocked(secret) {
 		s.mu.Unlock()
-		return closeClientResult{}, i18n.NewError("valid.client.token.is.required")
+		return closeClientResult{}, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 	}
 	selected := make([]*client, 0)
 	if ids == nil {
@@ -42,13 +41,13 @@ func (s *runtimeState) closeClients(ctx context.Context, secret string, ids []st
 		seen := make(map[string]bool)
 		if len(ids) == 0 {
 			s.mu.Unlock()
-			return closeClientResult{}, i18n.NewError("unknown.client.id")
+			return closeClientResult{}, localizedError(protocol.ClientNotFound, "unknown.client.id")
 		}
 		for _, id := range ids {
 			c := s.clients[id]
 			if c == nil || c.secret != secret || seen[id] {
 				s.mu.Unlock()
-				return closeClientResult{}, i18n.NewError("unknown.client.id")
+				return closeClientResult{}, localizedError(protocol.ClientNotFound, "unknown.client.id")
 			}
 			seen[id] = true
 			selected = append(selected, c)
@@ -80,7 +79,7 @@ func (s *runtimeState) closeClients(ctx context.Context, secret string, ids []st
 		}
 	}
 	if len(closeErrors) != 0 {
-		return closeClientResult{}, errors.Join(closeErrors...)
+		return closeClientResult{}, failBecause(protocol.ClientOperationFailed, "failed to deliver client close signal", errors.Join(closeErrors...))
 	}
 	return out, nil
 }
@@ -163,17 +162,17 @@ func (s *runtimeState) targetClientLocked(secret, id string) (*client, error) {
 		if c := s.clients[id]; c != nil && c.secret == secret && !c.closing {
 			return c, nil
 		}
-		return nil, i18n.NewError("unknown.client.id")
+		return nil, localizedError(protocol.ClientNotFound, "unknown.client.id")
 	}
 	if s.multiDevice[secret] {
-		return nil, i18n.NewError("client.id.required")
+		return nil, localizedError(protocol.TargetRequired, "client.id.required")
 	}
 	for _, c := range s.clients {
 		if c.secret == secret && !c.closing {
 			return c, nil
 		}
 	}
-	return nil, i18n.NewError("no.client.connected")
+	return nil, localizedError(protocol.ClientDisconnected, "no.client.connected")
 }
 
 func (s *runtimeState) listClientsLocked(secret string) []clientInfo {

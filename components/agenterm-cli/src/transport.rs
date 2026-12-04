@@ -1,7 +1,7 @@
 use crate::{
     p2p::{self, Bootstrap},
-    protocol::{self, Address, Result, Token, VERSION, WIRE_VERSION},
-    terminal::Manager,
+    protocol::{self, Address, Result, Token, VERSION, WIRE_VERSION, error_code as code},
+    terminal::{ApiError, Manager},
     ui,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -15,13 +15,16 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tungstenite::{
     client::IntoClientRequest,
+    http::HeaderMap,
     protocol::{Message, WebSocketConfig},
     stream::MaybeTlsStream,
 };
+
+const CONNECTION_SLOT_RETRY_SECS: u64 = 15;
 
 fn tcp(a: &Address) -> Result<TcpStream> {
     let addresses = (a.host.as_str(), a.port)
@@ -43,21 +46,22 @@ fn tcp(a: &Address) -> Result<TcpStream> {
     }
     Err(last)
 }
-fn stream(a: &Address) -> Result<MaybeTlsStream<TcpStream>> {
+fn stream(a: &Address) -> std::result::Result<MaybeTlsStream<TcpStream>, Failure> {
     let tcp = tcp(a)?;
     if a.secure() {
+        let tls_error = |message| Failure::permanent(code::TLS_HANDSHAKE_FAILED, message);
         let mut builder = native_tls::TlsConnector::builder();
         if let Some(path) = std::env::var_os("AGENTERM_CA_FILE") {
+            let pem = std::fs::read(path).map_err(|e| tls_error(e.to_string()))?;
             let certificate =
-                native_tls::Certificate::from_pem(&std::fs::read(path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+                native_tls::Certificate::from_pem(&pem).map_err(|e| tls_error(e.to_string()))?;
             builder.add_root_certificate(certificate);
         }
         let tls = builder
             .build()
-            .map_err(|e| e.to_string())?
+            .map_err(|e| tls_error(e.to_string()))?
             .connect(&a.host, tcp)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| tls_error(e.to_string()))?;
         Ok(MaybeTlsStream::NativeTls(tls))
     } else {
         Ok(MaybeTlsStream::Plain(tcp))
@@ -69,27 +73,39 @@ fn invitation_request<T>(
     method: &str,
     decode: impl FnOnce(u16, &[httparse::Header<'_>], &[u8]) -> Result<T>,
 ) -> Result<T> {
-    let mut stream = stream(a)?;
-    write!(stream,"{method} {} HTTP/1.1\r\nHost: {}\r\nX-Agenterm-Version: {WIRE_VERSION}\r\nX-Agenterm-Release-Version: {VERSION}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",a.path,a.authority).map_err(|e|e.to_string())?;
+    let mut stream = stream(a).map_err(|failure| failure.describe())?;
+    let io_error = |error: io::Error| {
+        let reason = match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => code::REQUEST_TIMEOUT,
+            _ => code::NETWORK_ERROR,
+        };
+        protocol::describe_error(reason, &error.to_string())
+    };
+    let invalid_response =
+        |message: &str| protocol::describe_error(code::INVALID_RESPONSE, message);
+    write!(stream,"{method} {} HTTP/1.1\r\nHost: {}\r\nX-Agenterm-Version: {WIRE_VERSION}\r\nX-Agenterm-Release-Version: {VERSION}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",a.path,a.authority).map_err(io_error)?;
     // The endpoint returns at most a small JSON token. Bound headers and body;
     // redirects are rejected so credentials never follow an untrusted Location.
     let mut bytes = Vec::new();
     let mut block = [0; 2048];
     loop {
-        let n = stream.read(&mut block).map_err(|e| e.to_string())?;
+        let n = stream.read(&mut block).map_err(io_error)?;
         if n == 0 {
             break;
         }
         bytes.extend_from_slice(&block[..n]);
         if bytes.len() > 65536 {
-            return Err("invitation response too large".into());
+            return Err(invalid_response("invitation response too large"));
         }
     }
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut headers);
-    let start = match response.parse(&bytes).map_err(|e| e.to_string())? {
+    let start = match response
+        .parse(&bytes)
+        .map_err(|e| invalid_response(&e.to_string()))?
+    {
         httparse::Status::Complete(n) => n,
-        _ => return Err("incomplete HTTP response".into()),
+        _ => return Err(invalid_response("incomplete HTTP response")),
     };
     decode(
         response.code.unwrap_or(0),
@@ -108,38 +124,56 @@ fn header_value<'a>(headers: &[httparse::Header<'a>], key: &str) -> &'a str {
 
 pub fn invitation_temporary_only(a: &Address) -> Result<bool> {
     // Reading the invitation metadata does not redeem the short code.
-    invitation_request(a, "HEAD", |status, headers, _| match status {
-        200 => Ok(header_value(headers, protocol::CONNECTION_MODE_HEADER)
-            == protocol::TEMPORARY_CONNECTION_MODE),
-        405 => Ok(false),
-        _ => Err(format!("invitation or short code rejected (HTTP {status})")),
+    invitation_request(a, "HEAD", |status, headers, _| {
+        let header = |key: &str| Some(header_value(headers, key)).filter(|value| !value.is_empty());
+        match status {
+            200 => {
+                if let Some(peer) = header("x-agenterm-version") {
+                    check_peer_version(peer)?;
+                }
+                Ok(header(protocol::CONNECTION_MODE_HEADER)
+                    == Some(protocol::TEMPORARY_CONNECTION_MODE))
+            }
+            // Older invitation endpoints only supported GET and POST.
+            405 if header(protocol::ERROR_CODE_HEADER).is_none() => Ok(false),
+            _ => Err(http_failure(status, header, true).describe()),
+        }
     })
 }
 
 pub fn redeem(a: &Address) -> Result<Token> {
     invitation_request(a, "POST", |status, headers, raw| {
         let header = |key: &str| header_value(headers, key);
-        if status == 200 || status == 426 {
-            protocol::check_version(header("X-Agenterm-Version"))?;
-        }
         if status != 200 {
-            return Err(format!("invitation or short code rejected (HTTP {status})"));
+            return Err(http_failure(
+                status,
+                |key| Some(header(key)).filter(|v| !v.is_empty()),
+                true,
+            )
+            .describe());
         }
+        check_peer_version(header("x-agenterm-version"))?;
+        let invalid_response =
+            |message: &str| protocol::describe_error(code::INVALID_RESPONSE, message);
         let body = if header("Transfer-Encoding").eq_ignore_ascii_case("chunked") {
-            unchunk(raw)?
+            unchunk(raw).map_err(|e| invalid_response(&e))?
         } else {
             if !header("Content-Length").is_empty()
                 && header("Content-Length").parse::<usize>().ok() != Some(raw.len())
             {
-                return Err("incomplete HTTP body".into());
+                return Err(invalid_response("incomplete HTTP body"));
             }
             raw.to_vec()
         };
         if body.len() > 4096 {
-            return Err("token response too large".into());
+            return Err(invalid_response("token response too large"));
         }
-        let value: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-        Token::decode(value["token"].as_str().ok_or("missing connection token")?)
+        let value: Value =
+            serde_json::from_slice(&body).map_err(|e| invalid_response(&e.to_string()))?;
+        let token = value["token"]
+            .as_str()
+            .ok_or_else(|| invalid_response("missing connection token"))?;
+        Token::decode(token).map_err(|e| invalid_response(&e))
     })
 }
 fn unchunk(mut data: &[u8]) -> Result<Vec<u8>> {
@@ -167,23 +201,152 @@ fn unchunk(mut data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Retry,
+    Permanent,
+    ConnectionLimit,
+}
+
+#[derive(Debug)]
 struct Failure {
+    code: String,
     message: String,
-    permanent: bool,
+    kind: FailureKind,
     retry_after: u64,
     online: Duration,
 }
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
+
+impl Failure {
+    fn permanent(code: &str, message: impl Into<String>) -> Self {
         Self {
-            message,
-            permanent: false,
+            code: code.into(),
+            message: message.into(),
+            kind: FailureKind::Permanent,
             retry_after: 0,
             online: Duration::ZERO,
         }
     }
+
+    fn describe(&self) -> String {
+        let mut detail = protocol::describe_error(&self.code, &self.message);
+        if self.retry_after > 0 {
+            detail.push_str(&format!(
+                " ({})",
+                ui::text(
+                    &format!("retry after {}s", self.retry_after),
+                    &format!("请在 {} 秒后重试", self.retry_after),
+                )
+            ));
+        }
+        detail
+    }
 }
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            kind: FailureKind::Retry,
+            ..Self::permanent(code::NETWORK_ERROR, message)
+        }
+    }
+}
+
 type Attempt = std::result::Result<(), Failure>;
+
+fn check_peer_version(peer: &str) -> Result<()> {
+    protocol::check_version(peer)
+        .map_err(|message| protocol::describe_error(code::CLIENT_VERSION_INCOMPATIBLE, &message))
+}
+
+fn http_failure<'a>(
+    status: u16,
+    header: impl Fn(&str) -> Option<&'a str>,
+    invitation: bool,
+) -> Failure {
+    let reason = header(protocol::ERROR_CODE_HEADER)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .unwrap_or_else(|| match status {
+            401 if invitation => code::INVALID_INVITATION,
+            401 => code::UNAUTHORIZED,
+            403 if header(protocol::CONNECTION_MODE_HEADER)
+                == Some(protocol::TEMPORARY_CONNECTION_MODE) =>
+            {
+                code::TEMPORARY_MODE_REQUIRED
+            }
+            403 => "forbidden",
+            404 => "not_found",
+            405 => "method_not_allowed",
+            408 | 504 => code::REQUEST_TIMEOUT,
+            413 => "payload_too_large",
+            426 => code::CLIENT_VERSION_INCOMPATIBLE,
+            429 => code::RATE_LIMITED,
+            502 => code::INVALID_RESPONSE,
+            503 => code::SERVICE_UNAVAILABLE,
+            500..=599 => "internal_error",
+            _ => code::INVALID_REQUEST,
+        });
+    let kind = match status {
+        429 if reason == code::CONNECTION_LIMIT_REACHED => FailureKind::ConnectionLimit,
+        408 | 429 | 500..=599 => FailureKind::Retry,
+        _ => FailureKind::Permanent,
+    };
+    let message = match reason {
+        code::TEMPORARY_MODE_REQUIRED => ui::tr("connection.mode.temporary.required").into(),
+        code::CLIENT_VERSION_INCOMPATIBLE => {
+            let peer = header("x-agenterm-version").unwrap_or("");
+            protocol::check_version(peer).err().unwrap_or_else(|| {
+                format!("server rejected client protocol {WIRE_VERSION} (HTTP {status})")
+            })
+        }
+        code::RUNTIME_INCOMPATIBLE => "Agenterm runtime protocol is incompatible".into(),
+        code::RUNTIME_UNAVAILABLE => "Agenterm runtime unavailable".into(),
+        code::AUTH_RATE_LIMITED => {
+            ui::text("Too many authentication attempts.", "认证尝试过多。").into()
+        }
+        _ if invitation => format!("invitation or short code rejected (HTTP {status})"),
+        _ => format!("server rejected connection (HTTP {status})"),
+    };
+    Failure {
+        code: reason.into(),
+        message,
+        kind,
+        retry_after: header("retry-after")
+            .map(retry_after_seconds)
+            .unwrap_or_default(),
+        online: Duration::ZERO,
+    }
+}
+
+fn retry_after_seconds(value: &str) -> u64 {
+    let value = value.trim();
+    value.parse().unwrap_or_else(|_| {
+        httpdate::parse_http_date(value)
+            .ok()
+            .and_then(|date| date.duration_since(SystemTime::now()).ok())
+            .map_or(0, |delay| {
+                delay.as_secs() + u64::from(delay.subsec_nanos() != 0)
+            })
+    })
+}
+
+fn handshake_failure(status: u16, headers: &HeaderMap) -> Failure {
+    http_failure(
+        status,
+        |name| headers.get(name).and_then(|value| value.to_str().ok()),
+        false,
+    )
+}
+
+fn api_failure(id: &str, error: ApiError) -> Value {
+    json!({"type": "api_result", "id": id, "error": error.message, "error_code": error.code})
+}
 
 struct IdleTracker {
     manager: Manager,
@@ -269,6 +432,7 @@ pub fn run(
     let mut resume = String::new();
     let mut delay = 1;
     let mut attempt = 0;
+    let mut waiting_for_slot = false;
     let mut started = started;
     while !stopped.load(Ordering::SeqCst) {
         match once(
@@ -285,30 +449,42 @@ pub fn run(
                 let _ = e;
                 return Ok(());
             }
-            Err(e) if e.permanent => return Err(e.message),
+            Err(e) if e.kind == FailureKind::Permanent => return Err(e.describe()),
             Err(e) => {
                 if e.online.as_secs() >= 60 {
                     delay = 1;
                     attempt = 0;
                 }
-                attempt += 1;
-                let wait = delay.max(e.retry_after).min(300);
-                manager.reporter().retry(
-                    if ui::zh() {
-                        format!("连接断开或失败（已连接 {}）：{}。第 {attempt} 次重试将在 {wait}s 后开始。", duration_text(e.online), e.message)
-                    } else {
-                        format!("Connection lost or failed (online {}): {}. Retry #{attempt} in {wait}s.", duration_text(e.online), e.message)
-                    }, wait,
-                );
-                let deadline = Instant::now() + Duration::from_secs(wait);
-                while Instant::now() < deadline && !stopped.load(Ordering::SeqCst) {
+                let was_waiting = waiting_for_slot;
+                waiting_for_slot = e.kind == FailureKind::ConnectionLimit;
+                let wait = if waiting_for_slot {
+                    if !was_waiting {
+                        manager.reporter().waiting_for_connection_slot();
+                    }
+                    delay.max(e.retry_after).max(CONNECTION_SLOT_RETRY_SECS)
+                } else {
+                    attempt += 1;
+                    let wait = delay.max(e.retry_after);
+                    manager.reporter().retry(
+                        if ui::zh() {
+                            format!("连接断开或失败（已连接 {}）：{}。第 {attempt} 次重试将在 {wait}s 后开始。", duration_text(e.online), protocol::describe_error(&e.code, &e.message))
+                        } else {
+                            format!("Connection lost or failed (online {}): {}. Retry #{attempt} in {wait}s.", duration_text(e.online), protocol::describe_error(&e.code, &e.message))
+                        }, wait,
+                    );
+                    wait
+                };
+                let wait_started = Instant::now();
+                while wait_started.elapsed() < Duration::from_secs(wait)
+                    && !stopped.load(Ordering::SeqCst)
+                {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 if !e.online.is_zero() {
                     started = Instant::now();
                 }
                 delay = (delay * 2).min(30);
-                if !stopped.load(Ordering::SeqCst) {
+                if !waiting_for_slot && !stopped.load(Ordering::SeqCst) {
                     manager.reporter().connecting(t);
                 }
             }
@@ -395,28 +571,20 @@ fn once(
     let (mut ws, response) = tungstenite::client::client_with_config(request, socket, Some(config))
         .map_err(|e| {
             if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e {
-                let status = r.status().as_u16();
-                return Failure {
-                    message: if status == 403
-                        && r.headers()
-                            .get(protocol::CONNECTION_MODE_HEADER)
-                            .is_some_and(|mode| mode == protocol::TEMPORARY_CONNECTION_MODE)
-                    {
-                        ui::tr("connection.mode.temporary.required").into()
-                    } else {
-                        format!("server rejected connection (HTTP {status})")
-                    },
-                    permanent: !(status == 408 || status == 429 || status >= 500),
-                    online: Duration::ZERO,
-                    retry_after: r
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0),
-                };
+                return handshake_failure(r.status().as_u16(), r.headers());
             }
-            Failure::from(e.to_string())
+            match e {
+                tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
+                    tungstenite::error::ProtocolError::HandshakeIncomplete
+                    | tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                )) => Failure::from(e.to_string()),
+                tungstenite::HandshakeError::Failure(
+                    tungstenite::Error::Protocol(_)
+                    | tungstenite::Error::HttpFormat(_)
+                    | tungstenite::Error::Url(_),
+                ) => Failure::permanent(code::INVALID_RESPONSE, e.to_string()),
+                _ => Failure::from(e.to_string()),
+            }
         })?;
     if stopped.load(Ordering::SeqCst) {
         let _ = ws.close(None);
@@ -434,29 +602,21 @@ fn once(
         status: response.status().as_u16(),
         server_version: (!release.is_empty()).then(|| release.to_owned()),
     });
-    protocol::check_version(header("x-agenterm-version")).map_err(|message| Failure {
-        message,
-        permanent: true,
-        retry_after: 0,
-        online: Duration::ZERO,
-    })?;
+    protocol::check_version(header("x-agenterm-version"))
+        .map_err(|message| Failure::permanent(code::CLIENT_VERSION_INCOMPATIBLE, message))?;
     if header("x-agenterm-client-api") != "1" {
-        return Err(Failure {
-            message: "server requires a different client API".into(),
-            permanent: true,
-            retry_after: 0,
-            online: Duration::ZERO,
-        });
+        return Err(Failure::permanent(
+            code::CLIENT_VERSION_INCOMPATIBLE,
+            "server requires a different client API",
+        ));
     }
     let temporary_only =
         header(protocol::CONNECTION_MODE_HEADER) == protocol::TEMPORARY_CONNECTION_MODE;
     if (t.temporary_only && !temporary_only) || (temporary_only && !temporary) {
-        return Err(Failure {
-            message: ui::tr("connection.mode.temporary.required").into(),
-            permanent: true,
-            retry_after: 0,
-            online: Duration::ZERO,
-        });
+        return Err(Failure::permanent(
+            code::TEMPORARY_MODE_REQUIRED,
+            ui::tr("connection.mode.temporary.required"),
+        ));
     }
     *resume = header("x-agenterm-resume-credential").into();
     let heartbeat = header("x-agenterm-heartbeat") == "1";
@@ -511,20 +671,45 @@ fn once(
                 }
             }
             if heartbeat && last_frame.elapsed() > Duration::from_secs(60) {
-                return Err("server heartbeat timed out".to_string().into());
+                return Err(Failure {
+                    kind: FailureKind::Retry,
+                    ..Failure::permanent(code::REQUEST_TIMEOUT, "server heartbeat timed out")
+                });
             }
             match ws.read() {
                 Ok(message) => {
                     last_frame = Instant::now();
                     match message {
                         Message::Text(text) => {
-                            let value: Value =
-                                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                            let value: Value = serde_json::from_str(&text).map_err(|e| {
+                                Failure::permanent(code::INVALID_RESPONSE, e.to_string())
+                            })?;
                             let id = value["id"].as_str().unwrap_or("").to_string();
                             match value["type"].as_str().unwrap_or("") {
                                 "api_call" => {
-                                    if pending.len() >= 32 || pending.contains_key(&id) {
-                                        ws.send(Message::Text(json!({"type":"api_result","id":id,"error":"too many pending requests or duplicate request ID"}).to_string().into())).map_err(|e|e.to_string())?;
+                                    let rejection = if id.is_empty() {
+                                        Some(ApiError::new(
+                                            code::INVALID_REQUEST,
+                                            "missing request ID",
+                                        ))
+                                    } else if pending.contains_key(&id) {
+                                        Some(ApiError::new(
+                                            code::DUPLICATE_REQUEST,
+                                            "duplicate request ID",
+                                        ))
+                                    } else if pending.len() >= 32 {
+                                        Some(ApiError::new(
+                                            code::REQUEST_QUEUE_FULL,
+                                            "too many pending requests",
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(error) = rejection {
+                                        ws.send(Message::Text(
+                                            api_failure(&id, error).to_string().into(),
+                                        ))
+                                        .map_err(|e| e.to_string())?;
                                         continue;
                                     }
                                     let canceled = Arc::new(AtomicBool::new(false));
@@ -537,9 +722,7 @@ fn once(
                                             Ok(data) => {
                                                 json!({"type":"api_result","id":id,"data":data})
                                             }
-                                            Err(error) => {
-                                                json!({"type":"api_result","id":id,"error":error})
-                                            }
+                                            Err(error) => api_failure(&id, error),
                                         };
                                         let _ = sender.send((id, reply));
                                     });
@@ -562,13 +745,22 @@ fn once(
                                         continue;
                                     }
                                     let bootstrap = if !p2p::SUPPORTED {
-                                        Err("P2P is unsupported on this client platform or architecture".to_string())
+                                        Err(ApiError::new(
+                                            code::CAPABILITY_UNSUPPORTED,
+                                            "P2P is unsupported on this client platform or architecture",
+                                        ))
                                     } else if bootstraps.len() >= 8 {
-                                        Err("P2P bootstrap worker limit reached".to_string())
+                                        Err(ApiError::new(
+                                            code::REQUEST_QUEUE_FULL,
+                                            "P2P bootstrap worker limit reached",
+                                        ))
                                     } else {
                                         serde_json::from_value(value["p2p"].clone())
                                             .map_err(|_| {
-                                                "invalid P2P launch parameters".to_string()
+                                                ApiError::new(
+                                                    code::INVALID_REQUEST,
+                                                    "invalid P2P launch parameters",
+                                                )
                                             })
                                             .and_then(|launch| {
                                                 Bootstrap::start(
@@ -578,8 +770,18 @@ fn once(
                                                     temporary_root.clone(),
                                                 )
                                                 .map_err(|error| {
-                                                    format!(
-                                                        "starting P2P bootstrap worker: {error}"
+                                                    let reason = if error.kind()
+                                                        == io::ErrorKind::InvalidData
+                                                    {
+                                                        code::INVALID_REQUEST
+                                                    } else {
+                                                        code::P2P_BOOTSTRAP_FAILED
+                                                    };
+                                                    ApiError::new(
+                                                        reason,
+                                                        format!(
+                                                            "starting P2P bootstrap worker: {error}"
+                                                        ),
                                                     )
                                                 })
                                             })
@@ -589,12 +791,13 @@ fn once(
                                             bootstraps.insert(id, bootstrap);
                                             idle.p2p_activity(true);
                                         }
-                                        Err(message) => {
+                                        Err(error) => {
                                             ws.send(p2p_done(
                                                 &id,
                                                 p2p::Diagnostic {
                                                     stage: "remote_launch".into(),
-                                                    message,
+                                                    message: error.message,
+                                                    error_code: error.code.into(),
                                                     ..p2p::Diagnostic::default()
                                                 },
                                             ))
@@ -611,21 +814,39 @@ fn once(
                             }
                         }
                         Message::Close(frame) => {
-                            let code = frame.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
+                            let status = frame.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
+                            let reason = frame.as_ref().map(|f| f.reason.as_str()).unwrap_or("");
                             let _ = ws.flush();
-                            if code == 1000
-                                || code == 1001
-                                || (temporary
-                                    && code == 1008
-                                    && frame.is_some_and(|f| f.reason == "closed by server"))
-                            {
+                            if status == 1000 || status == 1001 {
                                 return Ok(());
                             }
+                            if status == 1008
+                                && matches!(reason, "closed by server" | code::CLIENT_CLOSED)
+                            {
+                                let reporter = manager.reporter();
+                                reporter.message(
+                                    &protocol::describe_error(
+                                        code::CLIENT_CLOSED,
+                                        "Closed by server.",
+                                    ),
+                                    &protocol::describe_error(
+                                        code::CLIENT_CLOSED,
+                                        "连接已由服务端关闭。",
+                                    ),
+                                );
+                                return Ok(());
+                            }
+                            let (reason_code, kind) = match status {
+                                1002 | 1003 => (code::INVALID_RESPONSE, FailureKind::Permanent),
+                                1008 => (code::UNAUTHORIZED, FailureKind::Permanent),
+                                _ => (code::CLIENT_DISCONNECTED, FailureKind::Retry),
+                            };
                             return Err(Failure {
-                                message: format!("server closed connection ({code})"),
-                                permanent: [1002, 1003, 1008].contains(&code),
-                                retry_after: 0,
-                                online: Duration::ZERO,
+                                kind,
+                                ..Failure::permanent(
+                                    reason_code,
+                                    format!("server closed connection ({status})"),
+                                )
                             });
                         }
                         _ => {
@@ -640,6 +861,20 @@ fn once(
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
                     ) => {}
+                Err(
+                    e @ tungstenite::Error::Protocol(
+                        tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                    ),
+                ) => {
+                    return Err(e.to_string().into());
+                }
+                Err(
+                    e @ (tungstenite::Error::Protocol(_)
+                    | tungstenite::Error::Utf8(_)
+                    | tungstenite::Error::Capacity(_)),
+                ) => {
+                    return Err(Failure::permanent(code::INVALID_RESPONSE, e.to_string()));
+                }
                 Err(e) => return Err(e.to_string().into()),
             }
         }
@@ -695,6 +930,56 @@ mod tests {
     fn chunked() {
         assert_eq!(unchunk(b"2\r\n{}\r\n0\r\n\r\n").unwrap(), b"{}");
         assert!(unchunk(b"ffff\r\nx").is_err());
+    }
+
+    #[test]
+    fn handshake_distinguishes_connection_limits_from_other_rejections() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "45".parse().unwrap());
+        let failure = handshake_failure(429, &headers);
+        assert_eq!(failure.kind, FailureKind::Retry);
+        assert_eq!(failure.retry_after, 45);
+
+        headers.insert(
+            protocol::ERROR_CODE_HEADER,
+            code::CONNECTION_LIMIT_REACHED.parse().unwrap(),
+        );
+        let failure = handshake_failure(429, &headers);
+        assert_eq!(failure.kind, FailureKind::ConnectionLimit);
+        assert_eq!(failure.retry_after, 45);
+        assert_eq!(
+            handshake_failure(401, &headers).kind,
+            FailureKind::Permanent
+        );
+    }
+
+    #[test]
+    fn invitation_and_websocket_failures_share_version_and_cooldown_details() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-agenterm-version", "99.0.0".parse().unwrap());
+        let websocket = handshake_failure(426, &headers);
+        let invitation = http_failure(
+            426,
+            |key| (key == "x-agenterm-version").then_some("99.0.0"),
+            true,
+        );
+        assert_eq!(invitation.code, code::CLIENT_VERSION_INCOMPATIBLE);
+        assert_eq!(websocket.describe(), invitation.describe());
+        assert!(invitation.describe().contains("99.0.0"));
+
+        let date = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(45));
+        let limited = http_failure(
+            429,
+            |key| match key {
+                protocol::ERROR_CODE_HEADER => Some(code::AUTH_RATE_LIMITED),
+                "retry-after" => Some(&date),
+                _ => None,
+            },
+            true,
+        );
+        assert_eq!(limited.code, code::AUTH_RATE_LIMITED);
+        assert!((43..=45).contains(&limited.retry_after));
+        assert!(limited.describe().contains("auth_rate_limited"));
     }
 
     #[test]

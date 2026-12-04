@@ -1,5 +1,5 @@
 //! Each connection owns its sink. Late shell output can never reach a newer UI.
-use super::{finished, line, output, started, text};
+use super::{finished, line, output, started, text, tr};
 use crate::protocol::Token;
 use std::sync::{
     Arc, OnceLock,
@@ -26,6 +26,7 @@ pub enum Event {
         message: String,
         delay: u64,
     },
+    WaitingForConnectionSlot,
     Latency(u64),
     Started {
         id: String,
@@ -141,6 +142,13 @@ impl Reporter {
             self.send(Event::Retry { message, delay });
         } else {
             println!("\n[Agenterm] {message}");
+        }
+    }
+    pub fn waiting_for_connection_slot(&self) {
+        if self.sink.is_some() {
+            self.send(Event::WaitingForConnectionSlot);
+        } else {
+            println!("\n[Agenterm] {}", tr("connection.waiting_for_slot.message"));
         }
     }
     pub fn started(&self, id: &str, command: &str) {

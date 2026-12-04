@@ -1,4 +1,5 @@
 use crate::{
+    failure::Failure,
     signaling::Config,
     transfer_file::{Incoming, Verification, hex},
 };
@@ -64,7 +65,7 @@ pub(crate) fn gather(
     let mut sockets = Vec::new();
     for ip in ips.into_iter().take(8) {
         if config.canceled(canceled) {
-            return Err("canceled".into());
+            return Err(Failure::new("request_canceled", "canceled").into());
         }
         let udp = match UdpSocket::bind((ip, 0)) {
             Ok(s) => s,
@@ -104,7 +105,7 @@ pub(crate) fn gather(
         );
     }
     if sockets.is_empty() {
-        return Err("no usable IPv4 interfaces".into());
+        return Err(Failure::new("network_error", "no usable IPv4 interfaces").into());
     }
     Ok(sockets)
 }
@@ -153,7 +154,9 @@ impl Transfer {
     ) -> Result<Self, Box<dyn Error>> {
         let file = if sender {
             if !std::fs::metadata(&path)?.is_file() {
-                return Err("source must be a regular file".into());
+                return Err(
+                    Failure::new("invalid_request", "source must be a regular file").into(),
+                );
             }
             let mut options = std::fs::OpenOptions::new();
             options.read(true);
@@ -171,17 +174,21 @@ impl Transfer {
         let size = if let Some(f) = &file {
             let metadata = f.metadata()?;
             if !metadata.is_file() {
-                return Err("source must be a regular file".into());
+                return Err(
+                    Failure::new("invalid_request", "source must be a regular file").into(),
+                );
             }
             if metadata.len() > config.max_bytes {
-                return Err("source exceeds configured limit".into());
+                return Err(
+                    Failure::new("payload_too_large", "source exceeds configured limit").into(),
+                );
             }
             metadata.len()
         } else {
             if let Ok(meta) = std::fs::symlink_metadata(&path)
                 && !(overwrite && meta.file_type().is_file())
             {
-                return Err("destination exists".into());
+                return Err(Failure::new("conflict", "destination exists").into());
             }
             0
         };
@@ -207,7 +214,7 @@ impl Transfer {
     }
     fn control(&mut self, value: Value) -> Result<(), Box<dyn Error>> {
         if self.queue.len() >= 64 {
-            return Err("control queue limit exceeded".into());
+            return Err(Failure::new("request_queue_full", "control queue limit exceeded").into());
         }
         self.queue.push_back((false, serde_json::to_vec(&value)?));
         Ok(())
@@ -218,7 +225,7 @@ impl Transfer {
         }
         if self.bytes == self.size {
             if self.file.as_ref().unwrap().metadata()?.len() != self.size {
-                return Err("source size changed during transfer".into());
+                return Err(Failure::new("conflict", "source size changed during transfer").into());
             }
             self.digest = hex(&self.hash.clone().finalize());
             self.control(json!({"t":"finish","bytes":self.bytes,"sha256":self.digest}))?;
@@ -236,7 +243,9 @@ impl Transfer {
     fn receive(&mut self, binary: bool, data: &[u8]) -> Result<(), Box<dyn Error>> {
         if binary {
             if self.sender || self.phase != Phase::Receiving {
-                return Err("file chunk in unexpected state".into());
+                return Err(
+                    Failure::new("invalid_response", "file chunk in unexpected state").into(),
+                );
             }
             let incoming = self.incoming.as_mut().ok_or("missing destination file")?;
             incoming.write(data)?;
@@ -248,7 +257,7 @@ impl Transfer {
             return Ok(());
         }
         if data.len() > 4096 {
-            return Err("oversized control message".into());
+            return Err(Failure::new("payload_too_large", "oversized control message").into());
         }
         let message: Value = serde_json::from_slice(data)?;
         let kind = message["t"].as_str().ok_or("missing message type")?;
@@ -262,7 +271,9 @@ impl Transfer {
             }
             "meta" if !self.sender && self.phase == Phase::Waiting => {
                 if message["v"] != 1 || message["session"] != self.config.session {
-                    return Err("protocol or task mismatch".into());
+                    return Err(
+                        Failure::new("invalid_response", "protocol or task mismatch").into(),
+                    );
                 }
                 self.size = message["size"].as_u64().ok_or("invalid file size")?;
                 self.incoming = Some(Incoming::create_with_overwrite(
@@ -277,7 +288,7 @@ impl Transfer {
             }
             "ready" if self.sender && self.phase == Phase::MetaSent => {
                 if message["session"] != self.config.session {
-                    return Err("task mismatch".into());
+                    return Err(Failure::new("invalid_response", "task mismatch").into());
                 }
                 self.phase = Phase::Sending;
             }
@@ -286,17 +297,17 @@ impl Transfer {
             {
                 let bytes = message["bytes"].as_u64().ok_or("invalid progress")?;
                 if bytes < self.acknowledged || bytes > self.bytes {
-                    return Err("invalid progress offset".into());
+                    return Err(Failure::new("invalid_response", "invalid progress offset").into());
                 }
                 self.acknowledged = bytes;
             }
             "finish" if !self.sender && self.phase == Phase::Receiving => {
                 if message["bytes"].as_u64() != Some(self.size) || self.bytes != self.size {
-                    return Err("incomplete transfer".into());
+                    return Err(Failure::new("invalid_response", "incomplete transfer").into());
                 }
                 let hash = message["sha256"].as_str().ok_or("missing checksum")?;
                 if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err("invalid checksum".into());
+                    return Err(Failure::new("invalid_response", "invalid checksum").into());
                 }
                 self.digest = hash.into();
                 self.verification = Some(Verification::start(
@@ -310,7 +321,9 @@ impl Transfer {
             "complete" if self.sender && self.phase == Phase::FinishSent => {
                 if message["sha256"] != self.digest || message["bytes"].as_u64() != Some(self.size)
                 {
-                    return Err("receiver confirmation mismatch".into());
+                    return Err(
+                        Failure::new("invalid_response", "receiver confirmation mismatch").into(),
+                    );
                 }
                 self.acknowledged = self.size;
                 self.committed = true;

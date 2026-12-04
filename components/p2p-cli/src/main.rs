@@ -9,13 +9,17 @@ use str0m::{Candidate, CandidateKind};
 #[cfg(windows)]
 mod background_windows;
 mod daemon;
+mod failure;
 mod signaling;
 mod transfer;
 mod transfer_file;
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("p2p-cli: {e}");
+        eprintln!(
+            "p2p-cli: {e} [{}]",
+            failure::code(e.as_ref(), "p2p_operation_failed")
+        );
         std::process::exit(1);
     }
 }
@@ -29,7 +33,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("start" | "status" | "cp" | "stop" | "_serve") => daemon::run(),
-        Some(command) => Err(format!("unknown command: {command}\n{USAGE}").into()),
+        Some(command) => Err(failure::Failure::new(
+            "invalid_request",
+            format!("unknown command: {command}\n{USAGE}"),
+        )
+        .into()),
     }
 }
 

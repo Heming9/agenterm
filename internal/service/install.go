@@ -5,6 +5,7 @@ import (
 	"agenterm/internal/i18n"
 	"agenterm/internal/installer"
 	"agenterm/internal/protocol"
+	"agenterm/internal/version"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -112,12 +113,11 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
-			w.Header().Set("Allow", "GET, HEAD, POST")
-			http.Error(w, i18n.Text(i18n.Terminal(), "method.not.allowed"), http.StatusMethodNotAllowed)
+			writeControlError(w, methodNotAllowed("GET, HEAD, POST"))
 			return
 		}
 		if !validDownloadTag.MatchString(tag) || !strings.HasPrefix(r.URL.Path, "/c/") {
-			http.NotFound(w, r)
+			writeNotFound(w)
 			return
 		}
 		credential := strings.TrimPrefix(r.URL.Path, "/c/")
@@ -126,10 +126,10 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		redeem := r.Method == http.MethodPost
 		if !validInstallCredential.MatchString(credential) ||
 			(extension != "" && (redeem || (extension != ".sh" && extension != ".ps1"))) {
-			http.NotFound(w, r)
+			writeNotFound(w)
 			return
 		}
-		if redeem && !acceptClientVersion(w, r) {
+		if (redeem || (r.Method == http.MethodHead && r.Header.Get(version.Header) != "")) && !acceptClientVersion(w, r) {
 			return
 		}
 		entry, err := controlCall[installerInvitation](r.Context(), s.control, "invitation", invitationRequest{
@@ -144,12 +144,12 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		if len(credential) == shortCodeLength {
 			code = credential
 		} else if !entry.DeviceToken {
-			http.Error(w, i18n.Text(i18n.Terminal(), "invalid.invitation"), http.StatusUnauthorized)
+			writeControlError(w, localizedError(protocol.InvalidInvitation, "invalid.invitation"))
 			return
 		}
 		source, decodeErr := protocol.Decode(entry.Token)
 		if decodeErr != nil {
-			http.Error(w, i18n.Text(i18n.Terminal(), "invalid.invitation"), http.StatusInternalServerError)
+			writeStatusError(w, http.StatusInternalServerError, i18n.Text(i18n.Terminal(), "invalid.invitation"))
 			return
 		}
 		if source.TemporaryOnly {
@@ -172,7 +172,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		clientURL := source.URL
 		u, parseErr := url.Parse(clientURL)
 		if parseErr != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") {
-			http.Error(w, i18n.Text(i18n.Terminal(), "installer.unavailable"), http.StatusServiceUnavailable)
+			writeControlError(w, localizedError(protocol.InstallerUnavailable, "installer.unavailable"))
 			return
 		}
 		if u.Scheme == "wss" {
@@ -184,7 +184,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		base := u.String()
 		script, err := installer.Script("install" + extension)
 		if err != nil {
-			http.Error(w, i18n.Text(i18n.Terminal(), "installer.unavailable"), http.StatusInternalServerError)
+			writeControlError(w, localizedError(protocol.InstallerUnavailable, "installer.unavailable"))
 			return
 		}
 		body := strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)
@@ -206,20 +206,19 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 	assets = components.Downloads(assets, "agenterm-client-cli")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, i18n.Text(i18n.Terminal(), "method.not.allowed"), http.StatusMethodNotAllowed)
+			writeControlError(w, methodNotAllowed("GET, HEAD"))
 			return
 		}
 		prefix := "/downloads/" + tag + "/"
 		if !validDownloadTag.MatchString(tag) || !strings.HasPrefix(r.URL.Path, prefix) {
-			http.NotFound(w, r)
+			writeNotFound(w)
 			return
 		}
 		name := strings.TrimPrefix(r.URL.Path, prefix)
 		if name == "install.sh" || name == "install.ps1" {
 			script, err := installer.Script(name)
 			if err != nil {
-				http.NotFound(w, r)
+				writeNotFound(w)
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -227,7 +226,7 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			return
 		}
 		if name != "SHA256SUMS" && !downloadArchive.MatchString(strings.TrimSuffix(name, ".sha256")) {
-			http.NotFound(w, r)
+			writeNotFound(w)
 			return
 		}
 		http.ServeFileFS(w, r, assets, name)

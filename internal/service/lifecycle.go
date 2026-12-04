@@ -4,6 +4,7 @@ import (
 	"agenterm/internal/components"
 	"agenterm/internal/logging"
 	"agenterm/internal/p2p"
+	"agenterm/internal/protocol"
 	"context"
 	"encoding/json"
 	"errors"
@@ -149,7 +150,7 @@ func (s *runtimeState) ingress(serverSocket string) http.Handler {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			logging.FromContext(r.Context()).ErrorContext(r.Context(), "server proxy failed", "error_kind", logging.ErrorKind(err), "error", err)
 			w.Header().Set("Retry-After", "1")
-			http.Error(w, "agenterm-server unavailable", http.StatusServiceUnavailable)
+			writeStatusError(w, http.StatusServiceUnavailable, "agenterm-server unavailable")
 		},
 	}
 	mux := http.NewServeMux()
@@ -189,7 +190,7 @@ func (s *frontend) socketHandler(assets http.Handler) http.Handler {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_agenterm/shutdown" {
 			if r.Method != http.MethodPost || r.Header.Get(remoteAddrHeader) != "" || s.shutdown == nil {
-				http.NotFound(w, r)
+				writeNotFound(w)
 				return
 			}
 			s.stopping.Store(true)
@@ -202,7 +203,7 @@ func (s *frontend) socketHandler(assets http.Handler) http.Handler {
 			defer cancel()
 			if _, err := controlCall[runtimeConfig](ctx, s.control, "config", struct{}{}); err != nil {
 				logging.FromContext(r.Context()).ErrorContext(r.Context(), "runtime health check failed", "error_kind", logging.ErrorKind(err))
-				http.Error(w, "runtime unavailable", http.StatusServiceUnavailable)
+				writeControlError(w, errorWithCode(protocol.RuntimeUnavailable, "runtime unavailable"))
 				return
 			}
 			w.WriteHeader(http.StatusOK)
@@ -211,7 +212,7 @@ func (s *frontend) socketHandler(assets http.Handler) http.Handler {
 		r.RemoteAddr = r.Header.Get(remoteAddrHeader)
 		r.Header.Del(remoteAddrHeader)
 		if _, _, err := net.SplitHostPort(r.RemoteAddr); err != nil {
-			http.Error(w, "missing runtime ingress identity", http.StatusBadRequest)
+			writeStatusError(w, http.StatusBadRequest, "missing runtime ingress identity")
 			return
 		}
 		assets.ServeHTTP(w, r)

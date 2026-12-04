@@ -121,6 +121,11 @@ func TestRustCLIP2PBootstrapReportsFailureDiagnostic(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		script = "[Console]::Error.WriteLine('AGENTERM_P2P_STAGE=download'); [Console]::Error.WriteLine('Download dependency failed'); [Console]::Error.WriteLine($env:AGENTERM_P2P_CONFIG_B64); exit 7"
 	}
+	if runtime.GOOS == "windows" {
+		script = strings.Replace(script, "exit 7", `[Console]::Error.WriteLine('{"event":"connection_failed","error_code":"tls_handshake_failed"}'); exit 7`, 1)
+	} else {
+		script = strings.Replace(script, "exit 7", `printf '%s\n' '{"event":"connection_failed","error_code":"tls_handshake_failed"}' >&2`+"\nexit 7", 1)
+	}
 	if err := f.peer.WriteJSON(protocol.Message{Type: "p2p_start", ID: "diagnostic-test", P2P: &protocol.P2PLaunch{Script: script, StopScript: stop, ConfigBase64: config}}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +135,7 @@ func TestRustCLIP2PBootstrapReportsFailureDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	diagnostic := reply.P2PDiagnostic
-	if reply.Type != "p2p_done" || reply.ID != "diagnostic-test" || diagnostic == nil || diagnostic.Stage != "download" || diagnostic.ExitCode == nil || *diagnostic.ExitCode != 7 || !strings.Contains(diagnostic.OutputTail, "Download dependency failed") {
+	if reply.Type != "p2p_done" || reply.ID != "diagnostic-test" || diagnostic == nil || diagnostic.Stage != "download" || diagnostic.ErrorCode != protocol.TLSHandshakeFailed || diagnostic.ExitCode == nil || *diagnostic.ExitCode != 7 || !strings.Contains(diagnostic.OutputTail, "Download dependency failed") {
 		t.Fatalf("failure diagnostic missing: %+v", reply)
 	}
 	encoded, _ := json.Marshal(reply)
@@ -145,7 +150,7 @@ func TestRustCLIP2PBootstrapReportsFailureDiagnostic(t *testing.T) {
 	if err := f.peer.ReadJSON(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if reply.ID != "invalid-launch" || reply.P2PDiagnostic == nil || reply.P2PDiagnostic.Stage != "remote_launch" || reply.P2PDiagnostic.ExitCode != nil || !strings.Contains(reply.P2PDiagnostic.Message, "empty or exceeds") {
+	if reply.ID != "invalid-launch" || reply.P2PDiagnostic == nil || reply.P2PDiagnostic.Stage != "remote_launch" || reply.P2PDiagnostic.ErrorCode != protocol.InvalidRequest || reply.P2PDiagnostic.ExitCode != nil || !strings.Contains(reply.P2PDiagnostic.Message, "empty or exceeds") {
 		t.Fatalf("startup validation lost its failure reason: %+v", reply)
 	}
 }

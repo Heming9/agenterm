@@ -16,6 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const mcpErrorCodeKey = "agenterm.net/error_code"
+
 type mcpAuthKey struct{}
 type mcpPrincipal struct {
 	Admin  bool
@@ -180,7 +182,7 @@ func addTargetTool[In interface{ targetToken() string }, Out any](s *frontend, m
 			property.Description = serverText(key)
 		}
 	}
-	mcp.AddTool(ms, toolDefinition(name, description, schema), func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	addToolWithErrors(ms, toolDefinition(name, description, schema), func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		principal := ctx.Value(mcpAuthKey{}).(mcpPrincipal)
 		secret, err := controlCall[string](ctx, s.control, "target", targetRequest{Principal: principal, Token: in.targetToken()})
@@ -188,12 +190,31 @@ func addTargetTool[In interface{ targetToken() string }, Out any](s *frontend, m
 			return nil, zero, err
 		}
 		if secret == "" {
+			failure := localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 			if name == "list_client" {
-				return nil, zero, i18n.NewError("mcp.connection.wait.failed", i18n.NewError("valid.client.token.is.required"))
+				return nil, zero, i18n.NewError("mcp.connection.wait.failed", failure)
 			}
-			return nil, zero, i18n.NewError("valid.client.token.is.required")
+			return nil, zero, failure
 		}
 		return handle(ctx, secret, in)
+	})
+}
+
+// Each tool declares its success schema explicitly. An untyped nil keeps
+// ordinary tool errors free of fake structured output.
+func addToolWithErrors[In, Out any](ms *mcp.Server, tool *mcp.Tool, handle mcp.ToolHandlerFor[In, Out]) {
+	mcp.AddTool(ms, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		result, out, err := handle(ctx, req, in)
+		if err == nil {
+			return result, out, nil
+		}
+		failure := publicControlError(err)
+		result = &mcp.CallToolResult{Meta: mcp.Meta{mcpErrorCodeKey: failure.Code}}
+		if failure.RetryAfter > 0 {
+			result.Meta["agenterm.net/retry_after_seconds"] = failure.RetryAfter
+		}
+		result.SetError(failure)
+		return result, nil, nil
 	})
 }
 
@@ -204,7 +225,7 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		out, err := s.p2pTransferStart(ctx, secret, a)
 		if err == nil && out.Diagnostic != nil {
 			data, _ := json.Marshal(out)
-			return &mcp.CallToolResult{IsError: true, StructuredContent: out, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, out, nil
+			return &mcp.CallToolResult{IsError: true, Meta: mcp.Meta{mcpErrorCodeKey: out.ErrorCode}, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, out, nil
 		}
 		return nil, out, err
 	})
@@ -212,7 +233,7 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		a.WaitMS = min(a.WaitMS, maxConnectionPollMS)
 		clients, err := controlCall[[]clientInfo](ctx, s.control, "clients", toolRequest[listClientsArgs]{Secret: secret, Args: a})
 		if err != nil {
-			return nil, nil, i18n.NewError("mcp.connection.wait.failed", err)
+			return nil, nil, i18n.NewError("mcp.connection.wait.failed", publicControlError(err))
 		}
 		return nil, map[string]any{"clients": clients}, nil
 	})
@@ -222,12 +243,12 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 	})
 	addTargetTool(s, ms, admin, "execute_command", "mcp.execution.workflow", func(ctx context.Context, secret string, a executeArgs) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := controlCall[map[string]any](ctx, s.control, "terminal/execute", toolRequest[executeArgs]{Secret: secret, Args: a})
-		failed := out != nil && (out["error"] != nil || (out["exit_code"] != nil && out["exit_code"] != float64(0)))
-		return &mcp.CallToolResult{IsError: failed}, out, err
+		exitFailed := out["exit_code"] != nil && out["exit_code"] != float64(0)
+		return terminalToolResult(out, exitFailed), out, err
 	})
 	addTargetTool(s, ms, admin, "session_read", "mcp.read.new.output.while.the.session.is.running", func(ctx context.Context, secret string, a readSessionArgs) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := controlCall[map[string]any](ctx, s.control, "terminal/read", toolRequest[readSessionArgs]{Secret: secret, Args: a})
-		return nil, out, err
+		return terminalToolResult(out, false), out, err
 	})
 	addTargetTool(s, ms, admin, "session_list", "mcp.session.list", func(ctx context.Context, secret string, a listSessionsArgs) (*mcp.CallToolResult, sessionListResult, error) {
 		out, err := controlCall[sessionListResult](ctx, s.control, "terminal/list", toolRequest[listSessionsArgs]{Secret: secret, Args: a})
@@ -274,7 +295,9 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		timeout.Minimum = new(float64(1))
 		timeout.Maximum = new(float64(maxInvitationTimeoutSeconds))
 		timeout.Default, _ = json.Marshal(defaultInvitationTimeoutSeconds)
-		mcp.AddTool(ms, toolDefinition("create_client", "mcp.create.a.client.connection.token.and.a.one", input), func(ctx context.Context, _ *mcp.CallToolRequest, a createClientArgs) (*mcp.CallToolResult, createClientResult, error) {
+		// Keep the explicit success schema while allowing errors to omit structured output.
+		addToolWithErrors(ms, toolDefinition("create_client", "mcp.create.a.client.connection.token.and.a.one", input), func(ctx context.Context, _ *mcp.CallToolRequest, a createClientArgs) (*mcp.CallToolResult, createClientResult, error) {
+			var zero createClientResult
 			principal := ctx.Value(mcpAuthKey{}).(mcpPrincipal)
 			if a.TimeoutSeconds == 0 {
 				a.TimeoutSeconds = defaultInvitationTimeoutSeconds
@@ -282,19 +305,19 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 			if a.ConnectionMode != "" {
 				config, err := controlCall[runtimeConfig](ctx, s.control, "config", struct{}{})
 				if err != nil {
-					return nil, createClientResult{}, err
+					return nil, zero, err
 				}
 				if !config.ConnectionModePolicy {
-					return nil, createClientResult{}, i18n.NewError("mcp.connection.mode.runtime.required")
+					return nil, zero, localizedError(protocol.RuntimeIncompatible, "mcp.connection.mode.runtime.required")
 				}
 			}
 			credentials, err := controlCall[createClientCredentials](ctx, s.control, "create", createRequest{IP: principal.IP, Args: a})
 			if err != nil {
-				return nil, createClientResult{}, err
+				return nil, zero, err
 			}
 			expires, err := time.Parse(time.RFC3339, credentials.ExpiresAt)
 			if err != nil {
-				return nil, createClientResult{}, err
+				return nil, zero, invalidRuntimeResponse(err)
 			}
 			text := connectionDisplayText(credentials.DeviceToken, credentials.ShortCode, a, expires)
 			out := createClientResult{
@@ -306,6 +329,19 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		})
 	}
 	return ms
+}
+
+func terminalToolResult(out map[string]any, exitFailed bool) *mcp.CallToolResult {
+	result := &mcp.CallToolResult{IsError: exitFailed}
+	message, _ := out["error"].(string)
+	code, _ := out["error_code"].(string)
+	if message != "" || code != "" {
+		failure := terminalError(code, message)
+		out["error"], out["error_code"] = failure.Message, failure.Code
+		result.IsError = true
+		result.Meta = mcp.Meta{mcpErrorCodeKey: failure.Code}
+	}
+	return result
 }
 
 func connectionDisplayText(token, code string, args createClientArgs, expires time.Time) string {

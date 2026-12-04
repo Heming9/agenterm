@@ -212,6 +212,7 @@ enum State {
     Connecting,
     Connected,
     Reconnecting(u64),
+    WaitingForConnectionSlot,
     Disconnecting,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -520,6 +521,16 @@ impl App {
                     self.latency = None;
                 }
                 RETRY_LOG.append(&mut self.log, &message);
+            }
+            ClientEvent::WaitingForConnectionSlot => {
+                if !matches!(
+                    self.state,
+                    State::Disconnecting | State::WaitingForConnectionSlot
+                ) {
+                    self.state = State::WaitingForConnectionSlot;
+                    self.latency = None;
+                    RETRY_LOG.append(&mut self.log, tr("connection.waiting_for_slot.message"));
+                }
             }
             ClientEvent::Latency(ms) => {
                 if self.state == State::Connected && ms <= 60_000 {

@@ -80,6 +80,8 @@ Use CLI 0.20.16 or later. Run the one-click command from the invitation and sele
 
 Make sure both the agent and target computer can reach the service; `127.0.0.1` only works on the same computer. If an invitation no longer works, ask the agent to create a new one. For version mismatches, use the server and client from the same release. If another connection is active, close the other client first.
 
+If the client shows “Waiting for a connection slot,” the IP address that issued the invitation has reached the server's connection limit. Close a connection you no longer use to free a slot. The client retries automatically. Press Ctrl+C to cancel the wait.
+
 ### Network interruptions
 
 The client automatically attempts to reconnect without replaying commands. With resume credentials, a single-device CLI process can replace its own stale connection after an interruption. Keep the client open and ask the agent to check the device and task state after reconnecting. Connecting a device does not wake an agent conversation that has already ended.

@@ -1,4 +1,5 @@
 //! Bounded HTTPS signaling. Only SDP is sent through this service.
+use crate::failure::{self, Failure};
 use serde::Deserialize;
 use std::{
     io::Read,
@@ -7,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -102,7 +103,158 @@ pub(crate) fn agent() -> ureq::Agent {
     builder.build().into()
 }
 
-pub fn register(config: &mut Config) -> Result<(), Box<dyn std::error::Error>> {
+type SignalResult<T> = Result<T, Failure>;
+
+fn status_failure(response: &ureq::http::Response<ureq::Body>, operation: &str) -> Failure {
+    let status = response.status().as_u16();
+    let fallback = match status {
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "not_found",
+        405 => "method_not_allowed",
+        408 | 504 => "request_timeout",
+        409 => "p2p_signal_conflict",
+        413 => "payload_too_large",
+        429 => "rate_limited",
+        502 => "invalid_response",
+        503 => "service_unavailable",
+        500..=599 => "internal_error",
+        _ => "invalid_request",
+    };
+    let code = response
+        .headers()
+        .get("x-agenterm-error-code")
+        .and_then(|value| value.to_str().ok())
+        .map_or_else(
+            || fallback.to_owned(),
+            |value| failure::wire_code(value, fallback),
+        );
+    Failure::new(code, format!("{operation} rejected (HTTP {status})"))
+}
+
+fn retry_transport(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::Io(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+    )
+}
+
+fn transport_failure(error: ureq::Error) -> Failure {
+    let code = match error {
+        ureq::Error::Protocol(_) | ureq::Error::Http(_) => "invalid_response",
+        ureq::Error::Timeout(_) => "request_timeout",
+        ureq::Error::Tls(_) => "tls_handshake_failed",
+        #[cfg(any(target_os = "macos", windows))]
+        ureq::Error::NativeTls(_) => "tls_handshake_failed",
+        #[cfg(not(any(target_os = "macos", windows)))]
+        ureq::Error::Rustls(_) => "tls_handshake_failed",
+        _ => "network_error",
+    };
+    Failure::new(code, error.to_string())
+}
+
+fn canceled() -> Failure {
+    Failure::new("request_canceled", "signaling canceled")
+}
+
+fn attempt(
+    config: &Config,
+    stop: &AtomicBool,
+    deadline: Instant,
+    operation: &str,
+    mut send: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ready: impl Fn(u16) -> bool,
+    polls: bool,
+) -> SignalResult<ureq::http::Response<ureq::Body>> {
+    let mut last_failure = None;
+    loop {
+        if config.canceled(stop) {
+            return Err(canceled());
+        }
+        if Instant::now() >= deadline {
+            return Err(last_failure.unwrap_or_else(|| {
+                Failure::new("request_timeout", format!("{operation} timed out"))
+            }));
+        }
+        let wait = match send() {
+            Ok(response) if ready(response.status().as_u16()) => return Ok(response),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if polls && status == 204 {
+                    last_failure = None;
+                    Duration::from_millis(200)
+                } else {
+                    let failure = status_failure(&response, operation);
+                    if !matches!(status, 408 | 429 | 500..=599) {
+                        return Err(failure);
+                    }
+                    last_failure = Some(failure);
+                    let delay = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| {
+                            let value = value.trim();
+                            value.parse().ok().map(Duration::from_secs).or_else(|| {
+                                httpdate::parse_http_date(value)
+                                    .ok()?
+                                    .duration_since(SystemTime::now())
+                                    .ok()
+                            })
+                        })
+                        .unwrap_or_default();
+                    delay.max(if status == 429 {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_millis(200)
+                    })
+                }
+            }
+            Err(error) => {
+                let transient = retry_transport(&error);
+                let failure = transport_failure(error);
+                if !transient {
+                    return Err(failure);
+                }
+                last_failure = Some(failure);
+                Duration::from_millis(200)
+            }
+        };
+        let until = Instant::now() + wait.min(deadline.saturating_duration_since(Instant::now()));
+        while Instant::now() < until {
+            if config.canceled(stop) {
+                return Err(canceled());
+            }
+            std::thread::sleep(
+                Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+}
+
+fn read_json(
+    mut response: ureq::http::Response<ureq::Body>,
+    limit: u64,
+) -> SignalResult<serde_json::Value> {
+    let invalid = || {
+        Failure::new(
+            "invalid_response",
+            "invalid or oversized signaling response",
+        )
+    };
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_string()
+        .map_err(|_| invalid())?;
+    serde_json::from_str(&body).map_err(|_| invalid())
+}
+
+pub fn register(config: &mut Config, stop: &AtomicBool) -> SignalResult<()> {
     if !config.register {
         return Ok(());
     }
@@ -112,134 +264,111 @@ pub fn register(config: &mut Config) -> Result<(), Box<dyn std::error::Error>> {
         config.session
     );
     let client = agent();
-    let deadline = Instant::now() + Duration::from_secs(config.timeout_seconds.min(12));
-    let mut response = loop {
-        match client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", config.token))
-            .header("Content-Type", "application/json")
-            .send(b"{}")
-        {
-            Ok(response) if response.status() == 200 => break response,
-            Ok(response) if response.status().as_u16() < 500 => {
-                return Err(format!("registration rejected: {}", response.status()).into());
-            }
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err("registration timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    let data: serde_json::Value = serde_json::from_str(
-        &response
-            .body_mut()
-            .with_config()
-            .limit(16384)
-            .read_to_string()?,
+    // Registering the same room and role repeatedly is idempotent.
+    let response = attempt(
+        config,
+        stop,
+        Instant::now() + Duration::from_secs(config.timeout_seconds.min(12)),
+        "registration",
+        || {
+            client
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", config.token))
+                .header("Content-Type", "application/json")
+                .send(b"{}")
+        },
+        |status| status == 200,
+        false,
     )?;
+    let data = read_json(response, 16384)?;
+    let missing = |field| Failure::new("invalid_response", format!("registration missing {field}"));
     config.offerer = Some(
         data["offerer"]
             .as_bool()
-            .ok_or("registration missing offerer")?,
+            .ok_or_else(|| missing("offerer"))?,
     );
     config.client_id = Some(
         data["client_id"]
             .as_str()
-            .ok_or("registration missing client ID")?
+            .ok_or_else(|| missing("client ID"))?
             .into(),
     );
     config.stun = data["stun"]
         .as_str()
-        .ok_or("registration missing STUN configuration")?
+        .ok_or_else(|| missing("STUN configuration"))?
         .into();
-    config.validate()
+    config
+        .validate()
+        .map_err(|e| Failure::new("invalid_response", e.to_string()))
 }
 
-pub fn publish(config: &Config, kind: &str, sdp: &str, stop: &AtomicBool) -> Result<(), String> {
+pub fn publish(config: &Config, kind: &str, sdp: &str, stop: &AtomicBool) -> SignalResult<()> {
     let body = serde_json::to_vec(&serde_json::json!({"type":kind,"sdp":sdp}))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Failure::new("invalid_request", e.to_string()))?;
     let url = format!(
         "{}/v1/{}/{}",
         config.signal_url.trim_end_matches('/'),
         config.session,
         kind
     );
-    let deadline = Instant::now() + Duration::from_secs(config.timeout_seconds);
     let client = agent();
-    loop {
-        if config.canceled(stop) {
-            return Err("canceled".into());
-        }
-        match client
-            .put(&url)
-            .header("Authorization", format!("Bearer {}", config.token))
-            .header("Content-Type", "application/json")
-            .send(&body)
-        {
-            Ok(response) if response.status() == 200 || response.status() == 201 => return Ok(()),
-            Ok(response) if response.status().as_u16() < 500 => {
-                return Err(format!("signaling publish rejected: {}", response.status()));
-            }
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err("signaling publish timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // Retries replay the exact same byte sequence. The server rejects different SDP.
+    attempt(
+        config,
+        stop,
+        Instant::now() + Duration::from_secs(config.timeout_seconds),
+        "signaling publish",
+        || {
+            client
+                .put(&url)
+                .header("Authorization", format!("Bearer {}", config.token))
+                .header("Content-Type", "application/json")
+                .send(&body)
+        },
+        |status| matches!(status, 200 | 201),
+        false,
+    )?;
+    Ok(())
 }
 
-pub fn fetch(config: &Config, kind: &str, stop: &AtomicBool) -> Result<String, String> {
+pub fn fetch(config: &Config, kind: &str, stop: &AtomicBool) -> SignalResult<String> {
     let url = format!(
         "{}/v1/{}/{}",
         config.signal_url.trim_end_matches('/'),
         config.session,
         kind
     );
-    let deadline = Instant::now() + Duration::from_secs(config.timeout_seconds);
     let client = agent();
-    loop {
-        if config.canceled(stop) {
-            return Err("canceled".into());
-        }
-        match client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", config.token))
-            .call()
-        {
-            Ok(mut response) if response.status() == 200 => {
-                let body = response
-                    .body_mut()
-                    .with_config()
-                    .limit(128 * 1024)
-                    .read_to_string()
-                    .map_err(|_| "invalid or oversized signaling response")?;
-                let value: serde_json::Value =
-                    serde_json::from_str(&body).map_err(|_| "invalid signaling JSON")?;
-                if value["type"] != kind {
-                    return Err("unexpected signaling type".into());
-                }
-                return value["sdp"]
-                    .as_str()
-                    .map(String::from)
-                    .ok_or("missing SDP".into());
-            }
-            Ok(response) if response.status() != 204 && response.status().as_u16() < 500 => {
-                return Err(format!("signaling fetch rejected: {}", response.status()));
-            }
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return Err("signaling fetch timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    let response = attempt(
+        config,
+        stop,
+        Instant::now() + Duration::from_secs(config.timeout_seconds),
+        "signaling fetch",
+        || {
+            client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", config.token))
+                .call()
+        },
+        |status| status == 200,
+        true,
+    )?;
+    let data = read_json(response, 128 * 1024)?;
+    if data["type"] != kind {
+        return Err(Failure::new(
+            "invalid_response",
+            "unexpected signaling type",
+        ));
     }
+    data["sdp"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| Failure::new("invalid_response", "missing SDP"))
 }
 
 // Keep worker lifetime bounded and join on every exit, including cancellation.
 pub struct Worker {
-    handle: Option<std::thread::JoinHandle<Result<String, String>>>,
+    handle: Option<std::thread::JoinHandle<SignalResult<String>>>,
     stop: Arc<AtomicBool>,
 }
 impl Worker {
@@ -267,16 +396,14 @@ impl Worker {
             stop,
         }
     }
-    pub fn result(&mut self) -> Option<Result<String, String>> {
+    pub fn result(&mut self) -> Option<SignalResult<String>> {
         if !self.handle.as_ref()?.is_finished() {
             return None;
         }
         Some(
-            self.handle
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err("signaling worker panicked".into())),
+            self.handle.take().unwrap().join().unwrap_or_else(|_| {
+                Err(Failure::new("internal_error", "signaling worker panicked"))
+            }),
         )
     }
 }
@@ -286,5 +413,90 @@ impl Drop for Worker {
             self.stop.store(true, Ordering::Relaxed);
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn config() -> Config {
+        Config {
+            signal_url: "http://127.0.0.1".into(),
+            session: "00".repeat(16),
+            token: "11".repeat(32),
+            stun: "none".into(),
+            timeout_seconds: 2,
+            max_bytes: default_limit(),
+            cancel_file: None,
+            bind_ip: None,
+            offerer: None,
+            client_id: None,
+            register: true,
+        }
+    }
+
+    #[test]
+    fn signaling_honors_rate_limit_and_preserves_permanent_reason() {
+        let calls = Cell::new(0);
+        let start = Instant::now();
+        let result = attempt(
+            &config(),
+            &AtomicBool::new(false),
+            start + Duration::from_secs(3),
+            "registration",
+            || {
+                calls.set(calls.get() + 1);
+                let response = if calls.get() == 1 {
+                    ureq::http::Response::builder()
+                        .status(429)
+                        .header("retry-after", "1")
+                        .header("x-agenterm-error-code", "auth_rate_limited")
+                } else {
+                    ureq::http::Response::builder()
+                        .status(403)
+                        .header("x-agenterm-error-code", "p2p_wrong_role")
+                };
+                Ok(response
+                    .body(ureq::Body::builder().data(Vec::new()))
+                    .unwrap())
+            },
+            |status| status == 200,
+            false,
+        );
+        let Err(failure) = result else {
+            panic!("registration unexpectedly succeeded")
+        };
+        assert_eq!(failure.code, "p2p_wrong_role");
+        assert_eq!(calls.get(), 2);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn signaling_does_not_wait_past_deadline_for_a_retry() {
+        let calls = Cell::new(0);
+        let result = attempt(
+            &config(),
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_millis(80),
+            "fetch",
+            || {
+                calls.set(calls.get() + 1);
+                Ok(ureq::http::Response::builder()
+                    .status(429)
+                    .header("retry-after", "600")
+                    .header("x-agenterm-error-code", "auth_rate_limited")
+                    .body(ureq::Body::builder().data(Vec::new()))
+                    .unwrap())
+            },
+            |status| status == 200,
+            true,
+        );
+        let Err(failure) = result else {
+            panic!("fetch unexpectedly succeeded")
+        };
+        assert_eq!(calls.get(), 1);
+        assert_eq!(failure.code, "auth_rate_limited");
     }
 }

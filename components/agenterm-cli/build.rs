@@ -103,6 +103,8 @@ fn main() {
         "remote.control.authorization.server",
         "remote.control.authorization.details",
         "connection.retry.status",
+        "connection.waiting_for_slot.status",
+        "connection.waiting_for_slot.message",
         "connection.restored",
         "installer.consent.menu",
         "installer.consent.no",

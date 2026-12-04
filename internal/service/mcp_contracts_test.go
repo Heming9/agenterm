@@ -1,6 +1,7 @@
 package service
 
 import (
+	"agenterm/internal/protocol"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -11,6 +12,24 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestCreateClientReportsConnectionLimit(t *testing.T) {
+	h := newMultiHarness(t, 1)
+	h.connect(t, h.create(t, true), "occupies slot")
+	admin := connectMCPClient(t, h, "admin-test")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := admin.CallTool(ctx, &mcp.CallToolParams{Name: "create_client", Arguments: map[string]any{}})
+	if err != nil || result == nil {
+		t.Fatalf("quota rejection did not return a tool result: %v", err)
+	}
+	if !result.IsError || result.Meta[mcpErrorCodeKey] != protocol.ConnectionLimitReached || result.StructuredContent != nil || len(result.Content) != 1 {
+		t.Fatalf("unexpected quota rejection: %+v", result)
+	}
+	if message, ok := result.Content[0].(*mcp.TextContent); !ok || message.Text != serverText("client.ip.limit.reached") {
+		t.Fatal("quota rejection did not keep its human-readable explanation")
+	}
+}
 
 func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 	p2pTestAssets(t)
@@ -37,7 +56,7 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 			if tool.Name == "execute_command" {
 				expected = expected[1:]
 			}
-			if len(schema.Properties) != 9 || len(schema.Required) != len(expected) {
+			if len(schema.Properties) != 10 || schema.Properties["error_code"] == nil || len(schema.Required) != len(expected) {
 				t.Fatalf("%s result is not compact: %s", tool.Name, data)
 			}
 			for _, field := range expected {

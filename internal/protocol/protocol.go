@@ -418,6 +418,7 @@ type Message struct {
 	Request       json.RawMessage `json:"request,omitempty"`
 	Data          json.RawMessage `json:"data,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	ErrorCode     string          `json:"error_code,omitempty"`
 	LatencyMS     int64           `json:"latency_ms,omitempty"`
 	P2P           *P2PLaunch      `json:"p2p,omitempty"`
 	P2PDiagnostic *P2PDiagnostic  `json:"p2p_diagnostic,omitempty"`
@@ -428,6 +429,7 @@ type Message struct {
 type P2PDiagnostic struct {
 	Stage           string `json:"stage"`
 	Message         string `json:"message"`
+	ErrorCode       string `json:"error_code,omitempty"`
 	ExitCode        *int   `json:"exit_code,omitempty"`
 	OutputTail      string `json:"output_tail,omitempty"`
 	OutputTruncated bool   `json:"output_truncated,omitempty"`

@@ -23,6 +23,21 @@ Keep `control_token` in the host's private storage for the connection so later t
 
 Use each optional `create_client` parameter's default unless the user explicitly requests a different value; when no settings are specified, call it with an empty object. The invitation lifetime defaults to 900 seconds. Set `multi_device: true` to allow simultaneous devices. A single-device invitation uses a short-code link when enabled. See the [invitation and short-code rules](usage.md#invitation-lifetime-and-short-codes) for reuse and redemption. The browser link also serves the installer with the `.sh` or `.ps1` suffix. `connection_mode` defaults to the empty string and lets the recipient choose a mode during local authorization. Set it to `"temporary"` to allow only temporary authorization or denial.
 
+### Error reasons
+
+Agenterm tool failures include `_meta["agenterm.net/error_code"]` alongside the message and `isError`. HTTP errors use `X-Agenterm-Error-Code` and terminal RPC replies use `error_code`. MCP protocol and request framing errors retain their JSON-RPC representation. A shell command's exit status is reported separately in `exit_code`.
+
+| Reason | When to expect it |
+| --- | --- |
+| `connection_limit_reached` | The invitation issuer has no connection slot. Applies to both invitation creation and WebSocket admission. |
+| `auth_rate_limited` | Authentication is cooling down. HTTP includes `Retry-After` and, when available on a tool failure, MCP provides `agenterm.net/retry_after_seconds`. |
+| `client_disconnected`, `client_not_found`, `target_required` | No device is online, the selected device ID is unavailable to the caller, or multi-device mode requires a device ID. |
+| `capability_unsupported`, `client_version_incompatible`, `runtime_incompatible` | A capability, client protocol or runtime protocol is incompatible. |
+| `session_not_found`, `session_busy`, `session_closed`, `invalid_cursor` | The terminal request references an unavailable session or output position. |
+| `p2p_invalid_signal`, `p2p_wrong_role`, `p2p_signal_conflict` | A signaling request contains invalid SDP, uses the wrong role, or attempts to replace published SDP. |
+
+Read the reason code for branching and show the accompanying message for diagnosis. Retry a mutation only when its delivery and outcome are known or the operation is explicitly idempotent.
+
 ### Wait for a device
 
 `list_client` returns a `clients` array of online devices, each with `client_id`, `connected_at` and `client_info`. Use `wait_ms: 0` for an immediate check. Positive values return early when a device is online. Each call waits at most 30 seconds, including when it accepts a legacy value up to `300000` ms.
@@ -83,6 +98,7 @@ Initialization failures are MCP tool errors with matching JSON text and structur
 ```json
 {
   "state": "failed",
+  "error_code": "p2p_bootstrap_failed",
   "error": "P2P initialization failed [verify_binary]: remote bootstrap exited with code 1; inspect the output tail",
   "diagnostic": {
     "stage": "verify_binary",

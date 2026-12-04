@@ -1,13 +1,11 @@
 package service
 
 import (
-	"agenterm/internal/i18n"
 	"agenterm/internal/logging"
 	"agenterm/internal/protocol"
 	terminal "agenterm/internal/terminalapi"
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync"
 	"time"
 )
@@ -18,14 +16,14 @@ func (s *runtimeState) terminalClient(secret, id string) (*client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.validSecretLocked(secret) {
-		return nil, i18n.NewError("valid.client.token.is.required")
+		return nil, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 	}
 	c, err := s.targetClientLocked(secret, id)
 	if err != nil {
 		return nil, err
 	}
 	if !c.info.Environment.TerminalAPI {
-		return nil, i18n.NewError("client.api.required")
+		return nil, localizedError(protocol.CapabilityUnsupported, "client.api.required")
 	}
 	return c, nil
 }
@@ -50,30 +48,32 @@ func callClientAPI[T any](ctx context.Context, c *client, method string, args an
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return out, i18n.NewError("client.disconnected")
+		return out, localizedError(protocol.ClientDisconnected, "client.disconnected")
 	}
 	c.pending[id] = replies
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	if err := c.send(protocol.Message{Type: "api_call", ID: id, Request: request}); err != nil {
-		return out, err
+		return out, failBecause(protocol.ClientDisconnected, serverText("client.disconnected"), err)
 	}
 	select {
 	case reply, ok := <-replies:
 		if !ok {
-			return out, i18n.NewError("client.disconnected")
+			return out, localizedError(protocol.ClientDisconnected, "client.disconnected")
 		}
 		if reply.Type != "api_result" {
-			return out, fmt.Errorf("invalid client API response")
+			return out, errorWithCode(protocol.InvalidResponse, "invalid client API response")
 		}
-		if reply.Error != "" {
-			return out, fmt.Errorf("%s", reply.Error)
+		if reply.Error != "" || reply.ErrorCode != "" {
+			return out, terminalError(reply.ErrorCode, reply.Error)
 		}
 		if len(reply.Data) == 0 {
-			return out, fmt.Errorf("missing client API result")
+			return out, errorWithCode(protocol.InvalidResponse, "missing client API result")
 		}
-		err = json.Unmarshal(reply.Data, &out)
-		return out, err
+		if err := json.Unmarshal(reply.Data, &out); err != nil {
+			return out, failBecause(protocol.InvalidResponse, "invalid client API result", err)
+		}
+		return out, nil
 	case <-ctx.Done():
 		_ = c.send(protocol.Message{Type: "api_cancel", ID: id})
 		return out, ctx.Err()
@@ -107,7 +107,7 @@ func (s *runtimeState) listSessions(ctx context.Context, in toolRequest[listSess
 	s.mu.Lock()
 	if !s.validSecretLocked(in.Secret) {
 		s.mu.Unlock()
-		return sessionListResult{}, i18n.NewError("valid.client.token.is.required")
+		return sessionListResult{}, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 	}
 	var clients []*client
 	if in.Args.ClientID != "" {
@@ -133,7 +133,7 @@ func (s *runtimeState) listSessions(ctx context.Context, in toolRequest[listSess
 	for i, c := range clients {
 		workers.Go(func() {
 			if !c.info.Environment.TerminalAPI {
-				results[i].err = i18n.NewError("client.api.required")
+				results[i].err = localizedError(protocol.CapabilityUnsupported, "client.api.required")
 				return
 			}
 			out, err := callClientAPI[terminal.ListResult](ctx, c, "list", struct{}{})
@@ -151,4 +151,22 @@ func (s *runtimeState) listSessions(ctx context.Context, in toolRequest[listSess
 		}
 	}
 	return out, nil
+}
+
+// Only terminal RPC reasons may cross from an authenticated device. Older
+// clients still provide a diagnostic message without a machine-readable code.
+func terminalError(code, message string) *controlError {
+	switch code {
+	case protocol.InvalidRequest, protocol.CapabilityUnsupported, protocol.DuplicateRequest,
+		protocol.RequestQueueFull, protocol.RequestCanceled, protocol.RequestTimeout,
+		protocol.ClientDisconnected, protocol.ClientOperationFailed, protocol.SessionNotFound,
+		protocol.SessionExists, protocol.SessionBusy, protocol.SessionClosed, protocol.SessionLimitReached,
+		protocol.SessionCommandChanged, protocol.NoCommandRunning, protocol.InvalidCursor:
+	default:
+		code = protocol.ClientOperationFailed
+	}
+	if message == "" {
+		message = "client API request failed"
+	}
+	return errorWithCode(code, message)
 }

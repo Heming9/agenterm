@@ -1,5 +1,7 @@
 # Agenterm cloud demo / 云托管演示
 
+[15 秒中文项目介绍（MP4）](agenterm-intro-zh.mp4) · [可编辑的动画源工程](intro-animation/)
+
 [![Agenterm remote cleanup demo](poster.png)](agenterm-cleanup.mp4)
 
 [16-second preview / 16 秒预览 (GIF)](quickstart.gif) · [Video / 视频 (MP4)](agenterm-cleanup.mp4) · [Bilingual subtitles / 双语字幕 (SRT)](subtitles.zh-en.srt) · [Chinese narration script / 中文旁白文稿](narration.zh.txt)

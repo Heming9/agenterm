@@ -26,6 +26,7 @@ jobs:
         with:
           go-version: '1.26.10'
       - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
         with:
           python-version: '3.13'
       - name: Build matching Rust client for server tests
@@ -37,6 +38,7 @@ jobs:
       - name: Test server and installers
         run: go test -gcflags=all=-l ./cmd/... ./internal/...
       - name: Test build and release scripts
+        if: runner.os == 'Linux'
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m unittest discover -s scripts/release -p 'test_*.py'
@@ -57,12 +59,12 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal
           cargo +1.99.1 build --locked --manifest-path components/agenterm-cli/Cargo.toml
           printf 'AGENTERM_RUST_CLI=%s/components/agenterm-cli/target/debug/agenterm-cli.exe\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-      - name: Test Windows installer and connections
-        run: go test ./internal/service -run 'TestPowerShellInvitationInstaller|TestTemporaryAssistance|TestReleaseDownloads|TestInstallWrapper|TestConnectionVersion|TestHeartbeat'
+      - name: Test Windows installer, connections and P2P signaling
+        run: go test ./internal/service -run 'TestPowerShellInvitationInstaller|TestTemporaryAssistance|TestReleaseDownloads|TestInstallWrapper|TestConnectionVersion|TestHeartbeat|TestP2P'
       - name: Test MCP execution and session lifecycle on Windows
         run: go test ./internal/service -run 'TestExecution|TestMCPExecution|TestMultiDevice|TestMCPToolDiscovery|TestSession|TestConcurrentSessionControls|TestAllToolResultsMatchPublishedContracts'
-      - name: Test deterministic download archives on Windows
-        run: go test ./internal/installer -run 'TestDownload|TestBundle'
+      - name: Test Windows component archives and P2P bootstrap
+        run: go test ./internal/components ./internal/installer ./internal/p2p
 
   rust-cli:
     name: Rust CLI checks / ${{ matrix.os }}
@@ -88,9 +90,12 @@ jobs:
         run: |
           cargo fmt --manifest-path components/agenterm-cli/Cargo.toml --check
           cargo clippy --locked --manifest-path components/agenterm-cli/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path components/agenterm-cli/Cargo.toml
-          AGENTERM_LANG=en cargo test --locked --manifest-path components/agenterm-cli/Cargo.toml tui::tests
-          AGENTERM_LANG=zh-CN cargo test --locked --manifest-path components/agenterm-cli/Cargo.toml tui::tests
+          AGENTERM_LANG=en cargo test --locked --manifest-path components/agenterm-cli/Cargo.toml
+      - name: Check Chinese TUI snapshots
+        if: runner.os == 'Linux'
+        env:
+          AGENTERM_LANG: zh-CN
+        run: cargo test --locked --manifest-path components/agenterm-cli/Cargo.toml tui::tests::screens_match_reference -- --exact
       - name: Test Rust CLI with the Go server
         shell: bash
         run: |

@@ -23,6 +23,21 @@ Schema 和行为标注以所连接服务端的 `tools/list` 为准。管理访�
 
 `create_client` 的每个可选参数均使用默认值，除非用户明确要求其他值；用户未指定任何设置时，使用空对象调用。邀请默认有效 900 秒。设置 `multi_device: true` 可允许多台设备同时在线。短码启用时，单设备邀请会使用短码链接。复用和兑换规则见[邀请有效期与短码](usage.zh-CN.md#邀请有效期与短码)。在浏览器链接后加上 `.sh` 或 `.ps1` 可获取安装脚本。`connection_mode` 默认是空字符串，由受助端在本机授权时选择模式。设为 `"temporary"` 时，受助端只能同意临时连接或拒绝。
 
+### 错误原因码
+
+Agenterm 的工具失败会在错误说明和 `isError` 之外提供 `_meta["agenterm.net/error_code"]`。HTTP 错误使用 `X-Agenterm-Error-Code`，终端 RPC 响应使用 `error_code`。MCP 协议和报文格式错误继续使用 JSON-RPC 原有格式。Shell 命令的进程退出状态由 `exit_code` 表示。
+
+| 原因码 | 触发条件 |
+| --- | --- |
+| `connection_limit_reached` | 邀请创建方的连接名额用完。创建邀请和 WebSocket 握手均可能返回。 |
+| `auth_rate_limited` | 认证进入冷却期。HTTP 返回 `Retry-After`，MCP 工具失败可通过 `agenterm.net/retry_after_seconds` 提供重试间隔。 |
+| `client_disconnected`、`client_not_found`、`target_required` | 没有在线设备、指定设备对调用方不可用，或多设备模式下缺少设备 ID。 |
+| `capability_unsupported`、`client_version_incompatible`、`runtime_incompatible` | 客户端能力、客户端协议或 Runtime 协议不兼容。 |
+| `session_not_found`、`session_busy`、`session_closed`、`invalid_cursor` | 终端会话或请求的输出位置不可用。 |
+| `p2p_invalid_signal`、`p2p_wrong_role`、`p2p_signal_conflict` | SDP 无效、信令角色不符，或试图替换已经发布的 SDP。 |
+
+程序按原因码判断下一步，向用户展示随附的错误说明。对于会改变状态的操作，确认投递和结果后再决定是否重试。明确支持幂等重试的操作可直接按约定处理。
+
 ### 等待设备上线
 
 `list_client` 返回在线设备数组 `clients`，每项包含 `client_id`、`connected_at` 和 `client_info`。使用 `wait_ms: 0` 立即查询。正值会在任一设备在线时提前返回。单次实际等待最多 30 秒，兼容不超过 `300000` 毫秒的旧参数。

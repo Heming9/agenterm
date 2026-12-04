@@ -52,7 +52,7 @@ func (c *client) send(m protocol.Message) error {
 	closed := c.closed
 	c.mu.Unlock()
 	if closed {
-		return i18n.NewError("client.disconnected")
+		return localizedError(protocol.ClientDisconnected, "client.disconnected")
 	}
 	if err := c.conn.SetWriteDeadline(time.Now().Add(protocol.WriteTimeout)); err != nil {
 		return err
@@ -175,18 +175,18 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {
-		return nil, "", &controlError{Status: http.StatusServiceUnavailable, Message: http.StatusText(http.StatusServiceUnavailable)}
+		return nil, "", errorWithCode(protocol.RuntimeUnavailable, http.StatusText(http.StatusServiceUnavailable))
 	}
 	// A token may have been reclaimed since the initial authentication check.
 	if !s.validSecretLocked(secret) {
-		return nil, "", &controlError{Status: http.StatusUnauthorized, Message: serverText("unauthorized")}
+		return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
 	}
 	var previous *client
 	if s.multiDevice[secret] {
 		resume = ""
 	} else {
 		if s.connecting[secret] > 0 {
-			return nil, "", &controlError{Status: http.StatusUnauthorized, Message: serverText("unauthorized")}
+			return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
 		}
 		for _, existing := range s.clients {
 			if existing.secret == secret {
@@ -197,7 +197,7 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 		if previous != nil {
 			hash := sha256.Sum256([]byte(resume))
 			if previous.closing || resume == "" || subtle.ConstantTimeCompare(hash[:], previous.resumeHash[:]) != 1 {
-				return nil, "", &controlError{Status: http.StatusUnauthorized, Message: serverText("unauthorized")}
+				return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
 			}
 		} else {
 			resume = randomBytes(32)
@@ -205,7 +205,7 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 	}
 	if owner := s.clientOwners[secret]; previous == nil && owner != nil && s.maxClientsPerIP > 0 {
 		if _, occupied := s.slotsForIP(owner.ip); occupied >= s.maxClientsPerIP {
-			return nil, "", &controlError{Status: http.StatusTooManyRequests, Message: serverText("client.ip.limit.reached")}
+			return nil, "", connectionLimitError()
 		}
 	}
 	if s.connecting == nil {
@@ -218,7 +218,7 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if status, err := s.authorize(r, r.Header.Get("Authorization") == "Bearer "+secret && s.validSecret(secret) && s.validClientRoute(secret, r.URL.Path)); err != nil {
-		http.Error(w, err.Error(), status)
+		writeControlError(w, authControlError(status, err))
 		return
 	}
 	if !acceptClientVersion(w, r) {
@@ -231,13 +231,13 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	if temporaryOnly {
 		w.Header().Set(protocol.ConnectionModeHeader, protocol.TemporaryConnectionMode)
 		if r.Header.Get(protocol.ConnectionModeHeader) != protocol.TemporaryConnectionMode {
-			http.Error(w, serverText("connection.mode.temporary.required"), http.StatusForbidden)
+			writeControlError(w, localizedError(protocol.TemporaryModeRequired, "connection.mode.temporary.required"))
 			return
 		}
 	}
 	previous, resume, rejection := s.reserveConnection(secret, r.Header.Get(protocol.ResumeCredentialHeader))
 	if rejection != nil {
-		http.Error(w, rejection.Message, rejection.Status)
+		writeControlError(w, rejection)
 		return
 	}
 	if resume != "" {
@@ -247,7 +247,10 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(protocol.ClientAPIHeader, terminal.APIVersion)
 	upgrader := websocket.Upgrader{
 		HandshakeTimeout: protocol.WriteTimeout,
-		CheckOrigin:      func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
+		Error: func(w http.ResponseWriter, _ *http.Request, status int, _ error) {
+			writeStatusError(w, status, http.StatusText(status))
+		},
+		CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
 	}
 	conn, err := upgrader.Upgrade(w, r, w.Header())
 	s.mu.Lock()

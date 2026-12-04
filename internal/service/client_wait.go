@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"agenterm/internal/i18n"
+	"agenterm/internal/protocol"
 )
 
 type clientWaitState struct {
@@ -47,14 +47,14 @@ func (s *runtimeState) waitForClients(ctx context.Context, secret string, wait t
 			if !now.Before(owner.expires) {
 				s.cleanupTokensLocked(now)
 				s.mu.Unlock()
-				return nil, i18n.NewError("client.token.expired")
+				return nil, localizedError(protocol.InvitationExpired, "client.token.expired")
 			} else if owner.expires.Before(deadline) {
 				deadline = owner.expires
 			}
 		}
 		if !s.validSecretLocked(secret) {
 			s.mu.Unlock()
-			return nil, i18n.NewError("valid.client.token.is.required")
+			return nil, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 		}
 		clients := s.listClientsLocked(secret)
 		if len(clients) > 0 || !now.Before(deadline) {

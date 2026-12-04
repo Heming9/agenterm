@@ -27,7 +27,7 @@ func TestControlProtocolVersionAndRequestLimit(t *testing.T) {
 	r.Header.Set(controlVersionHeader, controlVersion)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
-	if w.Code != http.StatusBadRequest {
+	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized request accepted: %d", w.Code)
 	}
 }

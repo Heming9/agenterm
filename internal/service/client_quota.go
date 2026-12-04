@@ -1,6 +1,13 @@
 package service
 
-import "time"
+import (
+	"agenterm/internal/protocol"
+	"time"
+)
+
+func connectionLimitError() *controlError {
+	return errorWithCode(protocol.ConnectionLimitReached, serverText("client.ip.limit.reached"))
+}
 
 type clientOwner struct {
 	temporaryOnly  bool

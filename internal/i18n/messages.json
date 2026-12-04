@@ -739,6 +739,14 @@
     "en": "Reconnecting · %ds",
     "zh-CN": "重连中 · %d秒"
   },
+  "connection.waiting_for_slot.status": {
+    "en": "Waiting for a connection slot",
+    "zh-CN": "等待连接名额"
+  },
+  "connection.waiting_for_slot.message": {
+    "en": "Connection limit reached. Waiting for a free slot. Press Ctrl+C to cancel.",
+    "zh-CN": "连接名额已满，正在等待空位。按 Ctrl+C 取消。"
+  },
   "connection.restored": {
     "en": "Connection restored.",
     "zh-CN": "连接已恢复。"
@@ -858,6 +866,10 @@
   "mcp.result.exit_code": {
     "en": "execute/read/list: the latest completed command exit code, preserved when its shell later ends. stop: the confirmed shell termination code. 0 means success; -1 denotes execution failure. Transport errors never invent a code.",
     "zh-CN": "execute/read/list：最新完成命令的退出码，shell 后续结束不会覆盖它。stop：已确认的 shell 终止码。0 表示成功，-1 表示执行失败。传输错误不会生成退出码。"
+  },
+  "mcp.result.error_code": {
+    "en": "Stable Agenterm reason code for a failed operation.",
+    "zh-CN": "操作失败时返回的 Agenterm 原因码。"
   },
   "mcp.result.error": {
     "en": "Optional execution or connection error. A disconnect does not prove the remote process completed successfully.",

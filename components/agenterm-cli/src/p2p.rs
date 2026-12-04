@@ -42,6 +42,8 @@ pub struct Bootstrap {
 pub struct Diagnostic {
     pub stage: String,
     pub message: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -53,6 +55,7 @@ struct Capture {
     stage: String,
     tail: Vec<u8>,
     truncated: bool,
+    error_code: String,
     secrets: Vec<String>,
 }
 
@@ -72,6 +75,7 @@ impl Capture {
             stage: "prepare_workspace".into(),
             tail: Vec::new(),
             truncated: false,
+            error_code: String::new(),
             secrets,
         }
     }
@@ -79,6 +83,18 @@ impl Capture {
     fn push(&mut self, data: &[u8]) {
         self.tail.extend_from_slice(data);
         for line in String::from_utf8_lossy(&self.tail).lines() {
+            if line.starts_with('{')
+                && let Ok(event) = serde_json::from_str::<serde_json::Value>(line)
+                && event["event"] == "connection_failed"
+                && let Some(code) = event["error_code"].as_str()
+                && !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                self.error_code = code.to_owned();
+            }
             if let Some(stage) = line.trim().strip_prefix("AGENTERM_P2P_STAGE=")
                 && matches!(
                     stage,
@@ -120,6 +136,11 @@ impl Capture {
         Diagnostic {
             stage: self.stage,
             message: redact(message),
+            error_code: if code != 0 {
+                self.error_code
+            } else {
+                String::new()
+            },
             exit_code: Some(code),
             output_tail: redact(String::from_utf8_lossy(&self.tail).into_owned()),
             output_truncated: self.truncated,

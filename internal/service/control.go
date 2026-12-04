@@ -1,14 +1,12 @@
 package service
 
 import (
-	"agenterm/internal/i18n"
 	"agenterm/internal/logging"
+	"agenterm/internal/protocol"
 	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -46,46 +44,9 @@ func newRuntimeClient(socket string) *runtimeClient {
 	return &runtimeClient{http: &http.Client{Transport: unixTransport(socket)}}
 }
 
-type controlError struct {
-	Status     int    `json:"status"`
-	Message    string `json:"message"`
-	RetryAfter int    `json:"retry_after,omitempty"`
-}
-
-func (e *controlError) Error() string { return e.Message }
-
-// A non-prefixed admin key cannot match an Agenterm_ credential. If the
-// configured admin key shares that prefix, ambiguous failures must be counted
-// as admin guesses; already authenticated scoped credentials always bypass it.
+// A distinct scoped prefix keeps token failures outside the admin limiter.
 func looksLikeScopedCredential(token, adminKey string) bool {
 	return strings.HasPrefix(token, "Agenterm_") && !strings.HasPrefix(adminKey, "Agenterm_")
-}
-
-func authControlError(status int, err error) *controlError {
-	ce := &controlError{Status: status, Message: err.Error()}
-	var wait *authWaitError
-	if errors.As(err, &wait) {
-		ce.RetryAfter = retrySeconds(wait.wait)
-	}
-	return ce
-}
-func writeControlError(w http.ResponseWriter, err error) {
-	status := http.StatusServiceUnavailable
-	var ce *controlError
-	if errors.As(err, &ce) {
-		status = ce.Status
-	}
-	if status == http.StatusTooManyRequests {
-		retry := 300 // Older retained runtimes do not report a wait.
-		if ce != nil && ce.RetryAfter > 0 {
-			retry = ce.RetryAfter
-		}
-		w.Header().Set("Retry-After", fmt.Sprint(retry))
-	}
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="agenterm"`)
-	}
-	http.Error(w, err.Error(), status)
 }
 
 func (c *runtimeClient) call(ctx context.Context, method string, in, out any) error {
@@ -104,7 +65,10 @@ func (c *runtimeClient) call(ctx context.Context, method string, in, out any) er
 	}
 	response, err := c.http.Do(r)
 	if err != nil {
-		return fmt.Errorf("runtime unavailable: %w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return failBecause(protocol.RuntimeUnavailable, "Agenterm runtime unavailable", err)
 	}
 	defer response.Body.Close()
 	identity := identityFromHeaders(response.Header)
@@ -117,11 +81,21 @@ func (c *runtimeClient) call(ctx context.Context, method string, in, out any) er
 	if response.StatusCode != http.StatusOK {
 		var ce controlError
 		if err := json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&ce); err != nil {
-			return fmt.Errorf("runtime returned HTTP %d", response.StatusCode)
+			if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+				return invalidRuntimeResponse(err)
+			}
+			return &controlError{Status: response.StatusCode, Code: protocol.ErrorForStatus(response.StatusCode), Message: http.StatusText(response.StatusCode)}
+		}
+		ce.Status = response.StatusCode
+		if protocol.StatusForError(ce.Code) == 0 {
+			legacyControlError(method, &ce)
 		}
 		return &ce
 	}
-	return json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(out)
+	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(out); err != nil {
+		return invalidRuntimeResponse(err)
+	}
+	return nil
 }
 
 func controlCall[T any](ctx context.Context, c control, method string, in any) (T, error) {
@@ -186,30 +160,24 @@ func registerControl[I, O any](mux *http.ServeMux, method string, f func(context
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		setRuntimeIdentityHeaders(w.Header())
-		fail := func(status int, message string) {
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(controlError{Status: status, Message: message})
+		fail := func(failure *controlError) {
+			w.Header().Set(protocol.ErrorCodeHeader, failure.Code)
+			w.WriteHeader(failure.Status)
+			_ = json.NewEncoder(w).Encode(failure)
 		}
 		if r.Header.Get(controlVersionHeader) != controlVersion {
-			fail(http.StatusUpgradeRequired, "incompatible runtime API version")
+			fail(errorWithCode(protocol.RuntimeIncompatible, "incompatible runtime API version"))
 			return
 		}
 		var in I
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 		if err := decoder.Decode(&in); err != nil {
-			fail(http.StatusBadRequest, "invalid runtime request")
+			fail(invalidRequestBody(err))
 			return
 		}
 		out, err := f(r.Context(), in)
 		if err != nil {
-			status := http.StatusBadRequest
-			var ce *controlError
-			if errors.As(err, &ce) {
-				w.WriteHeader(ce.Status)
-				_ = json.NewEncoder(w).Encode(ce)
-				return
-			}
-			fail(status, err.Error())
+			fail(publicControlError(err))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(out)
@@ -231,7 +199,7 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 	registerControl(mux, "runtime/check", s.checkRuntimeSettings)
 	registerControl(mux, "runtime/shutdown", func(context.Context, struct{}) (bool, error) {
 		if len(shutdown) == 0 {
-			return false, errors.New("runtime shutdown is unavailable")
+			return false, errorWithCode(protocol.RuntimeUnavailable, "runtime shutdown is unavailable")
 		}
 		shutdown[0]()
 		return true, nil
@@ -289,7 +257,7 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 		secret := in.Secret
 		shortCode := len(secret) == shortCodeLength
 		if shortCode && !s.enableShortCode {
-			return installerInvitation{}, &controlError{Status: http.StatusNotFound, Message: http.StatusText(http.StatusNotFound)}
+			return installerInvitation{}, errorWithCode(protocol.NotFound, http.StatusText(http.StatusNotFound))
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -319,7 +287,7 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 		}
 		if err != nil {
 			if status == http.StatusUnauthorized {
-				err = i18n.NewError("invitation.invalid.expired.or.already.used")
+				return installerInvitation{}, localizedError(protocol.InvalidInvitation, "invitation.invalid.expired.or.already.used")
 			}
 			return installerInvitation{}, authControlError(status, err)
 		}
@@ -328,7 +296,7 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 		candidate := s.tokens[entry.Token]
 		owner := s.clientOwners[candidate]
 		if !s.multiDevice[candidate] && (s.connecting[candidate] > 0 || s.hasClientLocked(candidate)) {
-			return installerInvitation{}, &controlError{Status: http.StatusUnauthorized, Message: i18n.Text(i18n.Terminal(), "invitation.invalid.expired.or.already.used")}
+			return installerInvitation{}, localizedError(protocol.InvalidInvitation, "invitation.invalid.expired.or.already.used")
 		}
 		if !in.Consume && owner != nil {
 			if !owner.expires.IsZero() {

@@ -1,5 +1,6 @@
 //! One owner-only local command endpoint drives one persistent P2P connection.
 use crate::{
+    failure::{self, Failure},
     signaling::{self, Config, Worker},
     transfer::{self, Socket, Transfer},
     transfer_file::hex,
@@ -163,7 +164,11 @@ fn wait_stopped(dir: &Path, session: &str) -> Result<()> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("P2P stop acknowledged but local cleanup is still pending".into());
+            return Err(Failure::new(
+                "request_timeout",
+                "P2P stop acknowledged but local cleanup is still pending",
+            )
+            .into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -200,11 +205,14 @@ fn invoke(dir: &Path, mut request: Value, display: bool) -> Result<Value> {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
             if response["ok"] != true {
-                return Err(response["error"]
-                    .as_str()
-                    .unwrap_or("command failed")
-                    .to_string()
-                    .into());
+                return Err(Failure::new(
+                    failure::wire_code(
+                        response["error_code"].as_str().unwrap_or(""),
+                        "p2p_operation_failed",
+                    ),
+                    response["error"].as_str().unwrap_or("command failed"),
+                )
+                .into());
             }
             return Ok(response);
         }
@@ -238,8 +246,10 @@ fn status_output(mut status: Value, verbose: bool) -> Value {
                 "bytes_per_second": status["copy"]["bytes_per_second"]})
         }
     });
-    if let Some(error) = status.get("error") {
-        output["error"] = error.clone();
+    for field in ["error", "error_code"] {
+        if let Some(value) = status.get(field) {
+            output[field] = value.clone();
+        }
     }
     output
 }
@@ -259,7 +269,11 @@ pub fn run() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&status)?);
                     return Ok(());
                 }
-                return Err("a P2P connection is already running; stop it first".into());
+                return Err(Failure::new(
+                    "client_already_connected",
+                    "a P2P connection is already running; stop it first",
+                )
+                .into());
             }
             private_dir(&dir)?;
             if args.iter().any(|v| v == "--foreground") {
@@ -292,9 +306,25 @@ pub fn run() -> Result<()> {
             loop {
                 if let Some(code) = child.try_wait()? {
                     let _ = fs::remove_file(&config_path);
-                    return Err(format!(
-                        "connection process exited ({code}); see {}",
-                        dir.join("daemon.log").display()
+                    if let Some(status) = inactive_status(&dir)
+                        && status["session"] == config.session
+                        && status["state"] == "failed"
+                    {
+                        return Err(Failure::new(
+                            failure::wire_code(
+                                status["error_code"].as_str().unwrap_or(""),
+                                "p2p_bootstrap_failed",
+                            ),
+                            status["error"].as_str().unwrap_or("P2P connection failed"),
+                        )
+                        .into());
+                    }
+                    return Err(Failure::new(
+                        "p2p_bootstrap_failed",
+                        format!(
+                            "connection process exited ({code}); see {}",
+                            dir.join("daemon.log").display()
+                        ),
                     )
                     .into());
                 }
@@ -309,7 +339,9 @@ pub fn run() -> Result<()> {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = fs::remove_file(&config_path);
-                    return Err("P2P initialization timed out".into());
+                    return Err(
+                        Failure::new("request_timeout", "P2P initialization timed out").into(),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -331,7 +363,9 @@ pub fn run() -> Result<()> {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with("startup-") && n.ends_with(".json"))
             {
-                return Err("invalid internal startup file".into());
+                return Err(
+                    Failure::new("invalid_request", "invalid internal startup file").into(),
+                );
             }
             fs::remove_file(path)?;
             serve(config, &dir)
@@ -473,7 +507,7 @@ fn listener(
                 {
                     let _ = write_json(
                         &mut stream,
-                        &json!({"ok":false,"done":true,"error":"unauthorized"}),
+                        &json!({"ok":false,"done":true,"error":"unauthorized","error_code":"unauthorized"}),
                     );
                     return;
                 }
@@ -492,7 +526,7 @@ fn listener(
                 {
                     let _ = write_json(
                         &mut stream,
-                        &json!({"ok":false,"done":true,"error":"command queue is full"}),
+                        &json!({"ok":false,"done":true,"error":"command queue is full","error_code":"request_queue_full"}),
                     );
                     return;
                 }
@@ -555,9 +589,10 @@ fn serve(mut config: Config, dir: &Path) -> Result<()> {
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
     let (tx, rx) = mpsc::sync_channel(16);
     listener(listener_socket, endpoint.token, tx, stopped.clone());
-    let mut final_status = json!({"ok":true,"done":true,"state":"stopped"});
+    let mut final_status =
+        json!({"ok":true,"done":true,"state":"stopped","session":config.session});
     let result = (|| {
-        signaling::register(&mut config)?;
+        signaling::register(&mut config, &stopped)?;
         let client_id = config.client_id.clone().unwrap_or(nonce()?);
         let client = json!({"id":client_id,"hostname":hostname::get()?.to_string_lossy(),"platform":std::env::consts::OS,"arch":std::env::consts::ARCH,"cwd":std::env::current_dir()?.to_string_lossy()});
         let mut connection = Connection::new(config, client, rx, stopped.clone());
@@ -569,10 +604,12 @@ fn serve(mut config: Config, dir: &Path) -> Result<()> {
     stopped.store(true, Ordering::Relaxed);
     if let Err(e) = &result {
         final_status["state"] = json!("failed");
+        let code = failure::code(e.as_ref(), "p2p_operation_failed");
         final_status["error"] = json!(e.to_string());
+        final_status["error_code"] = json!(code);
         eprintln!(
             "{}",
-            json!({"event":"connection_failed","error":e.to_string()})
+            json!({"event":"connection_failed","error":e.to_string(),"error_code":code})
         );
     }
     final_status["connection"]["local"] = final_status["state"].clone();
@@ -720,7 +757,9 @@ impl Connection {
     }
     fn control(&mut self, message: Value) -> Result<()> {
         if self.queue.len() >= 64 {
-            return Err("connection control queue exceeded".into());
+            return Err(
+                Failure::new("request_queue_full", "connection control queue exceeded").into(),
+            );
         }
         self.queue.push_back((false, serde_json::to_vec(&message)?));
         Ok(())
@@ -728,18 +767,21 @@ impl Connection {
     fn status(&self) -> Value {
         json!({"ok":true,"done":true,"state":self.state,"path":if self.state == "connected" { self.path.as_ref() } else { None },"session":self.config.session,"executable":std::env::current_exe().ok(),"client":self.client,"peer":self.peer,"connection":{"local":self.state,"peer":if self.last_peer.elapsed()<Duration::from_secs(10){self.peer_state.as_str()}else{"unknown"},"peer_observed_ms_ago":self.last_peer.elapsed().as_millis()},"copy":self.copy.as_ref().map(CopyJob::snapshot),"direct_only":true})
     }
-    fn fail_copy(&mut self, message: &str, notify: bool) -> Result<()> {
+    fn fail_copy(&mut self, code: &str, message: &str, notify: bool) -> Result<()> {
         if let Some(mut copy) = self.copy.take() {
             copy.transfer.cancel();
             let mut result = copy.snapshot();
             result["ok"] = json!(false);
             result["done"] = json!(true);
             result["error"] = json!(message);
+            result["error_code"] = json!(code);
             if let Some(reply) = &copy.reply {
                 let _ = reply.try_send(result);
             }
             if notify {
-                self.control(json!({"t":"copy_error","id":copy.id,"message":message}))?;
+                self.control(
+                    json!({"t":"copy_error","id":copy.id,"message":message,"error_code":code}),
+                )?;
             }
         }
         Ok(())
@@ -760,7 +802,7 @@ impl Connection {
         }
     }
     fn stop(&mut self, notify: bool) -> Result<()> {
-        self.fail_copy("P2P connection stopped", notify)?;
+        self.fail_copy("client_disconnected", "P2P connection stopped", notify)?;
         self.state = "stopping".into();
         self.closing = Some(Instant::now());
         if notify && self.channel.is_some() {
@@ -787,33 +829,45 @@ impl Connection {
             }
             Some("cancel_rpc") => {
                 if self.copy.as_ref().is_some_and(|c| c.rpc_id == command.id) {
-                    self.fail_copy("copy caller disconnected", true)?;
+                    self.fail_copy("request_canceled", "copy caller disconnected", true)?;
                 }
             }
             Some("cp") => {
                 self.finish_copy();
                 let attempt = (|| -> Result<()> {
                     if self.state != "connected" {
-                        return Err("P2P connection is not connected".into());
+                        return Err(Failure::new(
+                            "client_disconnected",
+                            "P2P connection is not connected",
+                        )
+                        .into());
                     }
                     if self.copy.is_some() {
-                        return Err("another copy is already running".into());
+                        return Err(Failure::new(
+                            "p2p_transfer_busy",
+                            "another copy is already running",
+                        )
+                        .into());
                     }
-                    let (source_id, source) =
-                        parse_path(command.request["source"].as_str().ok_or("missing source")?)?;
-                    let (target_id, target) = parse_path(
-                        command.request["destination"]
+                    let (source_id, source) = parse_path(
+                        command.request["source"]
                             .as_str()
-                            .ok_or("missing destination")?,
+                            .ok_or_else(|| Failure::new("invalid_request", "missing source"))?,
                     )?;
+                    let (target_id, target) =
+                        parse_path(command.request["destination"].as_str().ok_or_else(|| {
+                            Failure::new("invalid_request", "missing destination")
+                        })?)?;
                     let local = self.client["id"].as_str().unwrap();
                     let peer = self.peer.as_ref().unwrap()["id"].as_str().unwrap();
                     if !((source_id == local && target_id == peer)
                         || (source_id == peer && target_id == local))
                     {
-                        return Err(
-                            "copy endpoints must be this client and its connected peer".into()
-                        );
+                        return Err(Failure::new(
+                            "invalid_request",
+                            "copy endpoints must be this client and its connected peer",
+                        )
+                        .into());
                     }
                     let overwrite = command.request["overwrite"].as_bool().unwrap_or(false);
                     let local_source = source_id == local;
@@ -842,13 +896,13 @@ impl Connection {
                 if let Err(error) = attempt {
                     let _ = command
                         .reply
-                        .try_send(json!({"ok":false,"done":true,"error":error.to_string()}));
+                        .try_send(json!({"ok":false,"done":true,"error":error.to_string(),"error_code":failure::code(error.as_ref(), "p2p_transfer_failed")}));
                 }
             }
             _ => {
                 let _ = command
                     .reply
-                    .try_send(json!({"ok":false,"done":true,"error":"unknown command"}));
+                    .try_send(json!({"ok":false,"done":true,"error":"unknown command","error_code":"invalid_request"}));
             }
         }
         Ok(())
@@ -857,22 +911,26 @@ impl Connection {
         self.last_peer = Instant::now();
         if binary {
             if data.len() < 33 || data.len() > 16 * 1024 + 33 {
-                return Err("invalid copy frame".into());
+                return Err(Failure::new("invalid_response", "invalid copy frame").into());
             }
             if let Some(copy) = self.copy.as_mut()
                 && copy.id.as_bytes() == &data[..32]
             {
                 if data[32] > 1 {
-                    return Err("invalid copy frame type".into());
+                    return Err(Failure::new("invalid_response", "invalid copy frame type").into());
                 }
                 if let Err(error) = copy.transfer.frame(data[32] == 1, &data[33..]) {
-                    self.fail_copy(&error.to_string(), true)?;
+                    self.fail_copy(
+                        &failure::code(error.as_ref(), "p2p_transfer_failed"),
+                        &error.to_string(),
+                        true,
+                    )?;
                 }
             }
             return Ok(());
         }
         if data.len() > 8192 {
-            return Err("oversized connection message".into());
+            return Err(Failure::new("payload_too_large", "oversized connection message").into());
         }
         let message: Value = serde_json::from_slice(data)?;
         match message["t"].as_str() {
@@ -881,7 +939,7 @@ impl Connection {
                     || message["session"] != self.config.session
                     || self.peer.is_some()
                 {
-                    return Err("invalid peer handshake".into());
+                    return Err(Failure::new("invalid_response", "invalid peer handshake").into());
                 }
                 let id = message["client"]["id"].as_str().ok_or("peer ID missing")?;
                 if id == self.client["id"].as_str().unwrap()
@@ -891,7 +949,7 @@ impl Connection {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 {
-                    return Err("invalid peer ID".into());
+                    return Err(Failure::new("invalid_response", "invalid peer ID").into());
                 }
                 self.peer = Some(message["client"].clone());
                 self.peer_state = "connected".into();
@@ -918,7 +976,7 @@ impl Connection {
                 self.finish_copy();
                 let id = message["id"].as_str().ok_or("copy ID missing")?.to_string();
                 if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err("invalid copy ID".into());
+                    return Err(Failure::new("invalid_response", "invalid copy ID").into());
                 }
                 let prepare = (|| -> Result<Transfer> {
                     if self.state != "connected" || self.copy.is_some() {
@@ -926,19 +984,25 @@ impl Connection {
                     }
                     let local = self.client["id"].as_str().unwrap();
                     let peer = self.peer.as_ref().unwrap()["id"].as_str().unwrap();
-                    let source_id = message["source_id"].as_str().ok_or("missing source ID")?;
-                    let target_id = message["target_id"].as_str().ok_or("missing target ID")?;
+                    let source_id = message["source_id"]
+                        .as_str()
+                        .ok_or_else(|| Failure::new("invalid_request", "missing source ID"))?;
+                    let target_id = message["target_id"]
+                        .as_str()
+                        .ok_or_else(|| Failure::new("invalid_request", "missing target ID"))?;
                     if !((source_id == local && target_id == peer)
                         || (source_id == peer && target_id == local))
                     {
-                        return Err("invalid copy endpoints".into());
+                        return Err(
+                            Failure::new("invalid_request", "invalid copy endpoints").into()
+                        );
                     }
                     let sender = source_id == local;
                     let path = message[if sender { "source" } else { "target" }]
                         .as_str()
-                        .ok_or("missing path")?;
+                        .ok_or_else(|| Failure::new("invalid_request", "missing path"))?;
                     if path.is_empty() || path.contains('\0') {
-                        return Err("invalid path".into());
+                        return Err(Failure::new("invalid_request", "invalid path").into());
                     }
                     Transfer::new_copy(
                         sender,
@@ -966,7 +1030,7 @@ impl Connection {
                         self.control(json!({"t":"copy_accept","id":id}))?;
                     }
                     Err(error) => {
-                        self.control(json!({"t":"copy_error","id":id,"message":error.to_string()}))?
+                        self.control(json!({"t":"copy_error","id":id,"message":error.to_string(),"error_code":failure::code(error.as_ref(), "p2p_transfer_failed")}))?
                     }
                 }
             }
@@ -983,12 +1047,16 @@ impl Connection {
             Some("copy_error") => {
                 if self.copy.as_ref().is_some_and(|c| message["id"] == c.id) {
                     self.fail_copy(
+                        &failure::wire_code(
+                            message["error_code"].as_str().unwrap_or(""),
+                            "p2p_transfer_failed",
+                        ),
                         message["message"].as_str().unwrap_or("peer copy failed"),
                         false,
                     )?;
                 }
             }
-            _ => return Err("unknown connection message".into()),
+            _ => return Err(Failure::new("invalid_response", "unknown connection message").into()),
         }
         Ok(())
     }
@@ -1020,19 +1088,21 @@ impl Connection {
                 }
                 Output::Event(Event::ChannelOpen(id, label)) => {
                     if label != "p2p-cli-v1" || self.channel.is_some() {
-                        return Err("unexpected data channel".into());
+                        return Err(
+                            Failure::new("invalid_response", "unexpected data channel").into()
+                        );
                     }
                     self.channel = Some(id);
                     self.control(json!({"t":"hello","protocol":1,"session":self.config.session,"client":self.client}))?;
                 }
                 Output::Event(Event::ChannelData(data)) => {
                     if Some(data.id) != self.channel {
-                        return Err("unknown channel".into());
+                        return Err(Failure::new("invalid_response", "unknown channel").into());
                     }
                     self.received(data.binary, &data.data)?;
                 }
                 Output::Event(Event::ChannelClose(_)) if self.closing.is_none() => {
-                    return Err("peer disconnected".into());
+                    return Err(Failure::new("client_disconnected", "peer disconnected").into());
                 }
                 _ => {}
             }
@@ -1041,6 +1111,7 @@ impl Connection {
     fn drive(&mut self) -> Result<()> {
         let result = self.drive_inner();
         self.fail_copy(
+            "client_disconnected",
             if result.is_ok() {
                 "connection stopped"
             } else {
@@ -1114,7 +1185,7 @@ impl Connection {
                 }
             } else {
                 if let Some(result) = worker.result() {
-                    let sdp = result.map_err(io::Error::other)?;
+                    let sdp = result?;
                     if !applied {
                         let sdp = crate::normalize_candidates(&sdp)?;
                         rtc.handle_input(Input::Timeout(Instant::now()))?;
@@ -1141,11 +1212,15 @@ impl Connection {
                 if self.state != "connected"
                     && self.created.elapsed() > Duration::from_secs(self.config.timeout_seconds)
                 {
-                    return Err("connection deadline exceeded".into());
+                    return Err(
+                        Failure::new("request_timeout", "connection deadline exceeded").into(),
+                    );
                 }
                 if self.peer.is_some() {
                     if self.last_peer.elapsed() > Duration::from_secs(20) {
-                        return Err("peer keepalive timed out".into());
+                        return Err(
+                            Failure::new("request_timeout", "peer keepalive timed out").into()
+                        );
                     }
                     if self.last_ping.elapsed() > Duration::from_secs(3) {
                         self.control(json!({"t":"ping","state":self.state}))?;
@@ -1156,14 +1231,22 @@ impl Connection {
                     let error = if copy.started.elapsed()
                         > Duration::from_secs(self.config.timeout_seconds)
                     {
-                        Some("copy deadline exceeded".to_string())
+                        Some((
+                            "request_timeout".to_owned(),
+                            "copy deadline exceeded".to_owned(),
+                        ))
                     } else if copy.accepted {
-                        copy.transfer.tick().err().map(|e| e.to_string())
+                        copy.transfer.tick().err().map(|error| {
+                            (
+                                failure::code(error.as_ref(), "p2p_transfer_failed"),
+                                error.to_string(),
+                            )
+                        })
                     } else {
                         None
                     };
-                    if let Some(error) = error {
-                        self.fail_copy(&error, true)?;
+                    if let Some((code, message)) = error {
+                        self.fail_copy(&code, &message, true)?;
                     } else if copy.transfer.finished() {
                         self.finish_copy();
                     } else if copy.progress.elapsed() > Duration::from_secs(1) {
@@ -1247,9 +1330,9 @@ impl Connection {
 fn parse_path(path: &str) -> Result<(&str, &str)> {
     let (client, path) = path
         .split_once(':')
-        .ok_or("path must have CLIENT:PATH form")?;
+        .ok_or_else(|| Failure::new("invalid_request", "path must have CLIENT:PATH form"))?;
     if client.is_empty() || path.is_empty() || path.contains('\0') {
-        return Err("invalid client path".into());
+        return Err(Failure::new("invalid_request", "invalid client path").into());
     }
     Ok((client, path))
 }

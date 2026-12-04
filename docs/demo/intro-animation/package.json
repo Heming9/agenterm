@@ -1,0 +1,26 @@
+{
+  "name": "agenterm-intro-animation",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "sound": "node scripts/sound.mjs",
+    "prestudio": "npm run sound",
+    "studio": "remotion studio src/index.tsx",
+    "check": "tsc --noEmit",
+    "prerender": "npm run sound",
+    "render": "remotion render src/index.tsx AgentermIntro out/agenterm-intro-zh.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p --concurrency=4"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.3.0",
+    "@fontsource-variable/noto-sans-sc": "5.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.547"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.547",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

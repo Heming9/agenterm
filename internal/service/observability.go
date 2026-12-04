@@ -2,6 +2,7 @@ package service
 
 import (
 	"agenterm/internal/logging"
+	"agenterm/internal/protocol"
 	"bufio"
 	"context"
 	"log"
@@ -76,6 +77,12 @@ func publicRoute(path, prefix string) string {
 	if strings.HasPrefix(suffix, "c/") {
 		return "/c/{code}"
 	}
+	if strings.HasPrefix(suffix, "p2p/downloads/") {
+		return "/p2p/downloads/{asset}"
+	}
+	if strings.HasPrefix(suffix, "p2p/v1/") {
+		return "/p2p/v1/{session}/{action}"
+	}
 	if strings.HasPrefix(suffix, "downloads/") {
 		return "/downloads/{asset}"
 	}
@@ -103,6 +110,10 @@ func (w *logResponseWriter) WriteHeader(status int) {
 	}
 	if w.status == 0 {
 		w.status = status
+		if status >= 400 && w.Header().Get(protocol.ErrorCodeHeader) == "" {
+			w.Header().Set(protocol.ErrorCodeHeader, protocol.ErrorForStatus(status))
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
@@ -164,7 +175,7 @@ func observeHTTP(next http.Handler, trusted bool, route func(*http.Request) stri
 				}
 			}
 			logging.FromContext(r.Context()).Log(r.Context(), level, "http request completed", "route", name,
-				"method", logHTTPMethod(r.Method), "status", status, "duration_ms", time.Since(started).Milliseconds(), "aborted", panicked != nil)
+				"method", logHTTPMethod(r.Method), "status", status, "duration_ms", time.Since(started).Milliseconds(), "aborted", panicked != nil, "error_code", response.Header().Get(protocol.ErrorCodeHeader))
 			if panicked != nil {
 				panic(http.ErrAbortHandler)
 			}
@@ -193,14 +204,24 @@ func observeMCP(next mcp.MethodHandler) mcp.MethodHandler {
 		logger.DebugContext(ctx, "mcp tool started")
 		defer func() {
 			failed := err != nil
-			if call, ok := result.(*mcp.CallToolResult); ok {
+			var code string
+			if call, ok := result.(*mcp.CallToolResult); ok && call != nil {
 				failed = failed || call.IsError
+				code, _ = call.Meta[mcpErrorCodeKey].(string)
+				// The SDK performs argument validation before the typed handler.
+				if call.IsError && call.StructuredContent == nil && code == "" && tool != "unknown" {
+					if call.Meta == nil {
+						call.Meta = mcp.Meta{}
+					}
+					code = protocol.InvalidRequest
+					call.Meta[mcpErrorCodeKey] = code
+				}
 			}
 			level := slog.LevelInfo
 			if failed {
 				level = slog.LevelWarn
 			}
-			logger.Log(ctx, level, "mcp tool completed", "duration_ms", time.Since(started).Milliseconds(), "failed", failed, "error_kind", logging.ErrorKind(err))
+			logger.Log(ctx, level, "mcp tool completed", "duration_ms", time.Since(started).Milliseconds(), "failed", failed, "error_kind", logging.ErrorKind(err), "error_code", code)
 		}()
 		return next(ctx, method, request)
 	}

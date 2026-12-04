@@ -42,6 +42,7 @@ type Output struct {
 	HasMore    bool   `json:"has_more"`
 	ExitCode   *int   `json:"exit_code,omitempty"`
 	Error      string `json:"error,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 
@@ -55,6 +56,7 @@ type ReadOutput struct {
 	HasMore    bool   `json:"has_more"`
 	ExitCode   *int   `json:"exit_code,omitempty"`
 	Error      string `json:"error,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 type SessionInfo struct {
