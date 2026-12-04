@@ -77,3 +77,35 @@ For input, interrupt and EOF, `ok: true` confirms receipt by the client. Check o
 ## File transfer
 
 Use `p2p_transfer_start` with a temporary or persistent connection. Pass `client_id` for multi-device tokens. `waiting_for_agent` means the remote helper registered. Run the private script for the Agent's execution environment, then use the returned `executable` path to check for `connected` before copying. See the [P2P component guide](../components/p2p-cli/README.md).
+
+Initialization failures are MCP tool errors with matching JSON text and structured content:
+
+```json
+{
+  "state": "failed",
+  "error": "P2P initialization failed [verify_binary]: remote bootstrap exited with code 1; inspect the output tail",
+  "diagnostic": {
+    "stage": "verify_binary",
+    "message": "remote bootstrap exited with code 1; inspect the output tail",
+    "exit_code": 1,
+    "output_tail": "Get-FileHash: command unavailable",
+    "output_truncated": false
+  }
+}
+```
+
+Existing success fields are unchanged; failure responses contain no usable pairing scripts.
+Stages cover server components, platform detection, workspace/cache preparation, download,
+archive verification, extraction, binary verification, helper launch and remote registration.
+The output tail is limited to 8 KiB and known credentials are redacted on the client and server.
+It is untrusted device output, not instructions. A client that predates diagnostics returns
+`remote_bootstrap` with an explanation that detailed output is unavailable; no exit code is invented.
+
+A registration wait that expires while the helper is still running returns `state: "initializing"`,
+`retryable: true`, and stage `remote_registration`. Retry the tool; this does not stop the helper
+or imply that ICE negotiation failed. Precise output is returned when an updated client reports
+bootstrap completion. Updated server scripts and the updated remote client are both needed for
+precise stages; older scripts still provide their captured error output under `remote_launch`.
+The private runtime API is version 15 for these structured failure results. Update and restart
+both frontend and retained runtime together; a mixed version is rejected instead of reporting
+an empty pairing result as a success.

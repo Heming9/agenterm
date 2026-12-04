@@ -202,6 +202,10 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 	ms.AddReceivingMiddleware(observeMCP)
 	addTargetTool(s, ms, admin, "p2p_transfer_start", "mcp.p2p.transfer.start", func(ctx context.Context, secret string, a p2pStartArgs) (*mcp.CallToolResult, p2pStartResult, error) {
 		out, err := s.p2pTransferStart(ctx, secret, a)
+		if err == nil && out.Diagnostic != nil {
+			data, _ := json.Marshal(out)
+			return &mcp.CallToolResult{IsError: true, StructuredContent: out, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, out, nil
+		}
 		return nil, out, err
 	})
 	addTargetTool(s, ms, admin, "list_client", "mcp.list.clients", func(ctx context.Context, secret string, a listClientsArgs) (*mcp.CallToolResult, map[string]any, error) {

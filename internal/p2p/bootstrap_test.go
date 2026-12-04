@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -74,6 +75,7 @@ func TestP2PBootstrapPowerShellPreservesNativeJSONInput(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows PowerShell and a Windows executable")
 	}
+	t.Setenv("PSModulePath", filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "Modules"))
 	root := t.TempDir()
 	source := filepath.Join(root, "main.go")
 	if err := os.WriteFile(source, []byte(`package main
@@ -123,9 +125,11 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			command := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-			output, err := command.CombinedOutput()
+			var stderr bytes.Buffer
+			command.Stderr = &stderr
+			output, err := command.Output()
 			if err != nil {
-				t.Fatalf("bootstrap: %v %s", err, output)
+				t.Fatalf("bootstrap: %v %s %s", err, output, stderr.String())
 			}
 			var result struct {
 				Config     map[string]string `json:"config"`

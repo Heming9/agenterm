@@ -1,12 +1,15 @@
 #!/bin/sh
 set -eu
 umask 077
+stage() { printf 'AGENTERM_P2P_STAGE=%s\n' "$1" >&2; }
+stage detect_platform
 case "$(uname -s)" in Darwin) platform=darwin ;; Linux) platform=linux ;; *) echo 'Unsupported p2p-cli platform' >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo 'Unsupported p2p-cli architecture' >&2; exit 1 ;; esac
 case "$platform/$arch" in
 @ASSET_CASES@
   *) echo 'No p2p-cli artifact for this platform' >&2; exit 1 ;;
 esac
+stage prepare_cache
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/agenterm/p2p-cli/@VERSION@-$expected"
 bin="$cache/p2p-cli"
 if [ '@MODE@' = stop ]; then
@@ -21,7 +24,9 @@ hash_file() {
   fi
 }
 # The source executable hash remains authoritative for every download format.
+stage verify_binary
 if [ ! -x "$bin" ] || [ "$(hash_file "$bin")" != "$expected" ]; then
+  stage download
   tmp=$(mktemp -d "$cache/download.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT HUP INT TERM
   format=raw
@@ -41,20 +46,25 @@ if [ ! -x "$bin" ] || [ "$(hash_file "$bin")" != "$expected" ]; then
   curl -fLsS --connect-timeout 10 --max-time 120 "$url" -o "$tmp/$archive"
   if [ "$format" != raw ]; then
     curl -fLsS --connect-timeout 10 --max-time 30 "$url.sha256" -o "$tmp/archive.sha256"
+    stage verify_archive
     archive_hash=$(awk 'NR == 1 && $1 ~ /^[[:xdigit:]]+$/ && length($1) == 64 { print tolower($1) }' "$tmp/archive.sha256")
     [ -n "$archive_hash" ] && [ "$(hash_file "$tmp/$archive")" = "$archive_hash" ] || { echo 'p2p-cli archive checksum mismatch' >&2; exit 1; }
+    stage extract
     tar -xf "$tmp/$archive" -C "$tmp" p2p-cli
   else
     mv "$tmp/$source" "$tmp/p2p-cli"
   fi
+  stage verify_binary
   [ "$(hash_file "$tmp/p2p-cli")" = "$expected" ] || { echo 'p2p-cli checksum mismatch' >&2; exit 1; }
   chmod 700 "$tmp/p2p-cli"
   mv "$tmp/p2p-cli" "$bin"
   rm -rf "$tmp"
   trap - EXIT HUP INT TERM
 fi
+stage remote_launch
 config=${AGENTERM_P2P_CONFIG_B64:-@CONFIG_B64@}
 [ -n "$config" ] || { echo 'Missing P2P negotiation parameters' >&2; exit 1; }
+stage remote_registration
 if [ '@MODE@' = foreground ]; then
   printf '%s' "$config" | base64 -d | "$bin" start --config - --foreground
 else

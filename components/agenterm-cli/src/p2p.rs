@@ -1,5 +1,5 @@
 use crate::ui::{Event, Reporter, reporter_timestamp};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
@@ -33,7 +33,96 @@ pub struct Launch {
 
 pub struct Bootstrap {
     canceled: Arc<AtomicBool>,
-    worker: JoinHandle<()>,
+    worker: JoinHandle<Diagnostic>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Diagnostic {
+    pub stage: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub output_tail: String,
+    pub output_truncated: bool,
+}
+
+struct Capture {
+    stage: String,
+    tail: Vec<u8>,
+    truncated: bool,
+    secrets: Vec<String>,
+}
+
+impl Capture {
+    fn new(config: &str) -> Self {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut secrets = vec![config.to_owned()];
+        if let Ok(bytes) = STANDARD.decode(config) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(token) = value["token"].as_str()
+            {
+                secrets.push(token.to_owned());
+            }
+            secrets.push(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        Self {
+            stage: "prepare_workspace".into(),
+            tail: Vec::new(),
+            truncated: false,
+            secrets,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        self.tail.extend_from_slice(data);
+        for line in String::from_utf8_lossy(&self.tail).lines() {
+            if let Some(stage) = line.trim().strip_prefix("AGENTERM_P2P_STAGE=")
+                && matches!(
+                    stage,
+                    "detect_platform"
+                        | "prepare_cache"
+                        | "download"
+                        | "verify_archive"
+                        | "extract"
+                        | "verify_binary"
+                        | "remote_launch"
+                        | "remote_registration"
+                )
+            {
+                self.stage = stage.to_owned();
+            }
+        }
+        if self.tail.len() > 16 * 1024 {
+            // Drop the boundary line too, so truncation cannot leave half of
+            // a credential that would no longer match the redactor.
+            let start = self.tail.len() - 16 * 1024;
+            let cut = self.tail[start..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(self.tail.len(), |end| start + end + 1);
+            self.tail.drain(..cut);
+            self.truncated = true;
+        }
+    }
+
+    fn finish(self, code: i32, message: String) -> Diagnostic {
+        let redact = |mut text: String| {
+            for secret in &self.secrets {
+                if !secret.is_empty() {
+                    text = text.replace(secret, "[redacted]");
+                }
+            }
+            text
+        };
+        Diagnostic {
+            stage: self.stage,
+            message: redact(message),
+            exit_code: Some(code),
+            output_tail: redact(String::from_utf8_lossy(&self.tail).into_owned()),
+            output_truncated: self.truncated,
+        }
+    }
 }
 
 impl Bootstrap {
@@ -52,34 +141,40 @@ impl Bootstrap {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid P2P bootstrap",
+                "invalid P2P bootstrap: script, stop script or negotiation config is empty or exceeds its size limit",
             ));
         }
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_canceled = canceled.clone();
         let worker = thread::Builder::new().spawn(move || {
+            let mut capture = Capture::new(&launch.config_b64);
             reporter.p2p(Event::Started {
                 id: id.clone(),
                 command: "p2p-cli start".into(),
                 time: reporter_timestamp(),
             });
-            let code = match run(
+            let (code, message) = match run(
                 launch,
                 &worker_canceled,
                 &reporter,
                 &id,
                 temporary_root.as_deref(),
+                &mut capture,
             ) {
-                Ok(code) => code,
+                Ok(code) => (
+                    code,
+                    format!("remote bootstrap exited with code {code}; inspect the output tail"),
+                ),
                 Err(error) => {
                     reporter.p2p(Event::Output {
                         id: id.clone(),
                         data: format!("P2P bootstrap: {error}\n"),
                     });
-                    -1
+                    (-1, error.to_string())
                 }
             };
             reporter.p2p(Event::Finished { id, code });
+            capture.finish(code, message)
         })?;
         Ok(Self { canceled, worker })
     }
@@ -92,8 +187,12 @@ impl Bootstrap {
         self.worker.is_finished()
     }
 
-    pub fn join(self) {
-        let _ = self.worker.join();
+    pub fn join(self) -> Diagnostic {
+        self.worker.join().unwrap_or_else(|_| Diagnostic {
+            stage: "remote_launch".into(),
+            message: "P2P bootstrap worker terminated unexpectedly".into(),
+            ..Diagnostic::default()
+        })
     }
 }
 
@@ -126,12 +225,14 @@ fn run(
     reporter: &Reporter,
     id: &str,
     temporary_root: Option<&Path>,
+    capture: &mut Capture,
 ) -> io::Result<i32> {
     if canceled.load(Ordering::SeqCst) {
         return Ok(-1);
     }
     let workspace = temporary_root.map(TemporaryWorkspace::create).transpose()?;
     let directory = workspace.as_ref().map(|workspace| workspace.0.as_path());
+    capture.stage = "remote_launch".into();
     let (mut reader, writer) = io::pipe()?;
     let mut process = Process::spawn(
         &launch.script,
@@ -142,7 +243,7 @@ fn run(
     )?;
     let result = (|| -> io::Result<bool> {
         while !canceled.load(Ordering::SeqCst) {
-            drain_output(&mut reader, reporter, id);
+            drain_output(&mut reader, reporter, id, capture);
             if !process.running()? {
                 return Ok(true);
             }
@@ -152,7 +253,9 @@ fn run(
     })();
     stop(&launch.stop_script, directory);
     let status = process.finish();
-    drain_output(&mut reader, reporter, id);
+    while ready_bytes(&reader) > 0 {
+        drain_output(&mut reader, reporter, id, capture);
+    }
     if result? {
         Ok(status?.code().unwrap_or(-1))
     } else {
@@ -160,7 +263,7 @@ fn run(
     }
 }
 
-fn drain_output(reader: &mut io::PipeReader, reporter: &Reporter, id: &str) {
+fn drain_output(reader: &mut io::PipeReader, reporter: &Reporter, id: &str, capture: &mut Capture) {
     // Limit progress per pass even when the helper continuously generates
     // output. Never wait for EOF, which a descendant could keep open.
     let mut buffer = [0; 4096];
@@ -170,10 +273,13 @@ fn drain_output(reader: &mut io::PipeReader, reporter: &Reporter, id: &str) {
             break;
         }
         match reader.read(&mut buffer[..ready]) {
-            Ok(n) if n > 0 => reporter.p2p(Event::Output {
-                id: id.into(),
-                data: String::from_utf8_lossy(&buffer[..n]).into_owned(),
-            }),
+            Ok(n) if n > 0 => {
+                capture.push(&buffer[..n]);
+                reporter.p2p(Event::Output {
+                    id: id.into(),
+                    data: String::from_utf8_lossy(&buffer[..n]).into_owned(),
+                });
+            }
             _ => break,
         }
     }
@@ -238,6 +344,36 @@ struct Process {
     job: Option<crate::terminal::Job>,
 }
 
+#[cfg(windows)]
+fn powershell_path(path: &Path) -> PathBuf {
+    use std::{
+        ffi::OsString,
+        path::{Component, Prefix},
+    };
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_owned();
+    };
+    // canonicalize() returns verbatim paths on Windows. PowerShell 5.1's
+    // filesystem provider rejects those in Join-Path and other path cmdlets.
+    // Convert only filesystem prefixes, preserving non-Unicode path names.
+    let root = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => OsString::from(format!("{}:", char::from(drive))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut root = OsString::from(r"\\");
+            root.push(server);
+            root.push(r"\");
+            root.push(share);
+            root
+        }
+        _ => return path.to_owned(),
+    };
+    let mut ordinary = PathBuf::from(root);
+    ordinary.extend(components);
+    ordinary
+}
+
 impl Process {
     fn spawn(
         script: &str,
@@ -260,6 +396,11 @@ impl Process {
         let mut command = {
             use std::os::windows::process::CommandExt;
             let mut command = Command::new("powershell.exe");
+            // A client launched from pwsh inherits PowerShell 7's module path.
+            // Let Windows PowerShell rebuild its own default module search
+            // path, otherwise even Get-FileHash can fail to auto-load. This
+            // changes only the bootstrap child, for both start and stop.
+            command.env_remove("PSModulePath");
             // Feed the script after assigning PowerShell to the Job. This
             // keeps native children contained even when cancellation races
             // with startup and avoids Windows command-line size limits.
@@ -287,6 +428,10 @@ impl Process {
             } else {
                 "XDG_CACHE_HOME"
             };
+            #[cfg(windows)]
+            let shell_directory = powershell_path(directory);
+            #[cfg(windows)]
+            let directory = shell_directory.as_path();
             command
                 .env(cache, directory)
                 .env("P2P_CLI_STATE_DIR", directory.join("state"));
@@ -373,6 +518,174 @@ impl Drop for Process {
     fn drop(&mut self) {
         if !self.finished {
             let _ = self.finish();
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn diagnostic_tracks_split_stages_and_redacts_credentials() {
+        let config = r#"{"token":"private-token","session":"test-session"}"#;
+        let encoded = STANDARD.encode(config);
+        let mut capture = Capture::new(&encoded);
+        capture.push(b"AGENTERM_P2P_STAGE=verify_");
+        capture.push(b"binary\nGet-FileHash failed: private-");
+        capture.push(b"token\n");
+        capture.push(encoded.as_bytes());
+        let result = capture.finish(1, "failed private-token".into());
+        assert_eq!(result.stage, "verify_binary");
+        assert_eq!(result.exit_code, Some(1));
+        assert!(result.output_tail.contains("Get-FileHash failed"));
+        assert!(!result.output_tail.contains("private-token"));
+        assert!(!result.output_tail.contains(&encoded));
+        assert!(!result.message.contains("private-token"));
+    }
+
+    #[test]
+    fn diagnostic_bounds_output_and_keeps_the_last_error() {
+        let mut capture = Capture::new("");
+        capture.push(b"AGENTERM_P2P_STAGE=download\n");
+        for _ in 0..1000 {
+            capture.push(b"progress output line\n");
+        }
+        capture.push("\n下载失败\n".as_bytes());
+        let result = capture.finish(1, "failed".into());
+        assert!(result.output_truncated);
+        assert!(result.output_tail.len() <= 16 * 1024);
+        assert!(result.output_tail.ends_with("下载失败\n"));
+        assert_eq!(result.stage, "download");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powershell_bootstrap_loads_its_own_builtin_modules() {
+        let parent_modules = std::env::var_os("PSModulePath");
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$null = Get-FileHash -LiteralPath ([IO.Path]::Combine($PSHOME, 'powershell.exe')) -Algorithm SHA256
+foreach ($name in @('Get-FileHash', 'Expand-Archive', 'Get-ExecutionPolicy')) {
+    $module = (Get-Command $name -ErrorAction Stop).Module.Path
+    if (-not $module.StartsWith($PSHOME, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Wrong module for $name : $module"
+    }
+}
+[Console]::Out.Write('BUILTIN_MODULES_OK')
+"#;
+        let mut process =
+            Process::spawn(script, None, Stdio::piped(), Stdio::piped(), None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while process.running().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "PowerShell module loading timed out"
+            );
+            thread::sleep(POLL);
+        }
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        process
+            .child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut stdout)
+            .unwrap();
+        process
+            .child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        assert!(
+            process.finish().unwrap().success(),
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&stdout), "BUILTIN_MODULES_OK");
+        assert_eq!(std::env::var_os("PSModulePath"), parent_modules);
+    }
+
+    #[test]
+    fn powershell_paths_preserve_disk_unc_and_other_prefixes() {
+        for (input, expected) in [
+            (
+                r"\\?\C:\cache\路径 with spaces",
+                r"C:\cache\路径 with spaces",
+            ),
+            (r"\\?\UNC\server\share\cache", r"\\server\share\cache"),
+            (r"C:\cache", r"C:\cache"),
+            (r"\\server\share\cache", r"\\server\share\cache"),
+            (r"relative\cache", r"relative\cache"),
+            (r"\\.\pipe\agenterm", r"\\.\pipe\agenterm"),
+            (r"\\?\Volume{test}\cache", r"\\?\Volume{test}\cache"),
+        ] {
+            assert_eq!(
+                powershell_path(Path::new(input)).as_os_str(),
+                Path::new(expected).as_os_str()
+            );
+        }
+    }
+
+    #[test]
+    fn powershell_can_use_canonicalized_temporary_workspace() {
+        let temporary = TemporaryWorkspace::create(&std::env::temp_dir()).unwrap();
+        let directory = temporary.0.join("P2P 路径 ' $ space");
+        fs::create_dir(&directory).unwrap();
+        let canonical = directory.canonicalize().unwrap();
+        // installer_workspace() supplies a canonicalized (verbatim) Windows path.
+        assert!(canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        for action in ["start", "stop"] {
+            let script = format!(
+                r#"$ErrorActionPreference = 'Stop'
+$cache = Join-Path $env:LOCALAPPDATA 'agenterm\p2p-cli'
+$state = Join-Path $env:P2P_CLI_STATE_DIR '{action}.txt'
+New-Item -ItemType Directory -Force -Path $cache, $env:P2P_CLI_STATE_DIR | Out-Null
+[IO.File]::WriteAllText((Join-Path $cache '{action}.txt'), '{action}')
+[IO.File]::WriteAllText($state, '{action}')
+"#
+            );
+            let mut process = Process::spawn(
+                &script,
+                None,
+                Stdio::piped(),
+                Stdio::piped(),
+                Some(&canonical),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while process.running().unwrap() {
+                assert!(Instant::now() < deadline, "PowerShell bootstrap timed out");
+                thread::sleep(POLL);
+            }
+            let mut stderr = Vec::new();
+            process
+                .child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_end(&mut stderr)
+                .unwrap();
+            assert!(
+                process.finish().unwrap().success(),
+                "{action}: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+            for folder in [directory.join("agenterm/p2p-cli"), directory.join("state")] {
+                assert_eq!(
+                    fs::read_to_string(folder.join(format!("{action}.txt"))).unwrap(),
+                    action
+                );
+            }
         }
     }
 }

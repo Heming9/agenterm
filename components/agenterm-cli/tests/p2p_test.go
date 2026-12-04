@@ -100,7 +100,7 @@ func TestRustCLIP2PBootstrapLifecycle(t *testing.T) {
 				}
 				var reply map[string]any
 				if err := json.Unmarshal(data, &reply); err != nil || messageType != websocket.TextMessage ||
-					len(reply) != 2 || reply["type"] != "p2p_done" || reply["id"] != start.ID {
+					reply["type"] != "p2p_done" || reply["id"] != start.ID || reply["p2p_diagnostic"] == nil || strings.Contains(string(data), config) {
 					t.Fatal("bootstrap did not return a credential-free completion acknowledgment")
 				}
 			}
@@ -109,6 +109,44 @@ func TestRustCLIP2PBootstrapLifecycle(t *testing.T) {
 				t.Fatal("P2P consumed a managed terminal")
 			}
 		})
+	}
+}
+
+func TestRustCLIP2PBootstrapReportsFailureDiagnostic(t *testing.T) {
+	f := newFixture(t, false, "temporary")
+	credential := strings.Repeat("a1", 32)
+	config := base64.StdEncoding.EncodeToString([]byte(`{"token":"` + credential + `"}`))
+	script := "printf 'AGENTERM_P2P_STAGE=download\\nDownload dependency failed\\n%s\\n' \"$AGENTERM_P2P_CONFIG_B64\" >&2\nexit 7"
+	stop := "exit 0"
+	if runtime.GOOS == "windows" {
+		script = "[Console]::Error.WriteLine('AGENTERM_P2P_STAGE=download'); [Console]::Error.WriteLine('Download dependency failed'); [Console]::Error.WriteLine($env:AGENTERM_P2P_CONFIG_B64); exit 7"
+	}
+	if err := f.peer.WriteJSON(protocol.Message{Type: "p2p_start", ID: "diagnostic-test", P2P: &protocol.P2PLaunch{Script: script, StopScript: stop, ConfigBase64: config}}); err != nil {
+		t.Fatal(err)
+	}
+	f.peer.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var reply protocol.Message
+	if err := f.peer.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := reply.P2PDiagnostic
+	if reply.Type != "p2p_done" || reply.ID != "diagnostic-test" || diagnostic == nil || diagnostic.Stage != "download" || diagnostic.ExitCode == nil || *diagnostic.ExitCode != 7 || !strings.Contains(diagnostic.OutputTail, "Download dependency failed") {
+		t.Fatalf("failure diagnostic missing: %+v", reply)
+	}
+	encoded, _ := json.Marshal(reply)
+	if strings.Contains(string(encoded), config) || strings.Contains(string(encoded), credential) {
+		t.Fatal("diagnostic leaked negotiation credentials")
+	}
+	// Startup validation must report its own cause without claiming a process exit.
+	if err := f.peer.WriteJSON(protocol.Message{Type: "p2p_start", ID: "invalid-launch", P2P: &protocol.P2PLaunch{ConfigBase64: config}}); err != nil {
+		t.Fatal(err)
+	}
+	reply = protocol.Message{}
+	if err := f.peer.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.ID != "invalid-launch" || reply.P2PDiagnostic == nil || reply.P2PDiagnostic.Stage != "remote_launch" || reply.P2PDiagnostic.ExitCode != nil || !strings.Contains(reply.P2PDiagnostic.Message, "empty or exceeds") {
+		t.Fatalf("startup validation lost its failure reason: %+v", reply)
 	}
 }
 

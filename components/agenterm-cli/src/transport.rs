@@ -497,9 +497,10 @@ fn once(
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in completed {
-                bootstraps.remove(&id).unwrap().join();
+                let diagnostic = bootstraps.remove(&id).unwrap().join();
                 idle.p2p_activity(!bootstraps.is_empty());
-                ws.send(p2p_done(&id)).map_err(|e| e.to_string())?;
+                ws.send(p2p_done(&id, diagnostic))
+                    .map_err(|e| e.to_string())?;
             }
             while let Ok((id, value)) = receiver.try_recv() {
                 if let Some(cancel) = pending.remove(&id)
@@ -560,26 +561,45 @@ fn once(
                                     if bootstraps.contains_key(&id) {
                                         continue;
                                     }
-                                    let bootstrap = if p2p::SUPPORTED && bootstraps.len() < 8 {
-                                        serde_json::from_value(value["p2p"].clone()).ok().and_then(
-                                            |launch| {
+                                    let bootstrap = if !p2p::SUPPORTED {
+                                        Err("P2P is unsupported on this client platform or architecture".to_string())
+                                    } else if bootstraps.len() >= 8 {
+                                        Err("P2P bootstrap worker limit reached".to_string())
+                                    } else {
+                                        serde_json::from_value(value["p2p"].clone())
+                                            .map_err(|_| {
+                                                "invalid P2P launch parameters".to_string()
+                                            })
+                                            .and_then(|launch| {
                                                 Bootstrap::start(
                                                     id.clone(),
                                                     launch,
                                                     manager.reporter().clone(),
                                                     temporary_root.clone(),
                                                 )
-                                                .ok()
-                                            },
-                                        )
-                                    } else {
-                                        None
+                                                .map_err(|error| {
+                                                    format!(
+                                                        "starting P2P bootstrap worker: {error}"
+                                                    )
+                                                })
+                                            })
                                     };
-                                    if let Some(bootstrap) = bootstrap {
-                                        bootstraps.insert(id, bootstrap);
-                                        idle.p2p_activity(true);
-                                    } else {
-                                        ws.send(p2p_done(&id)).map_err(|e| e.to_string())?;
+                                    match bootstrap {
+                                        Ok(bootstrap) => {
+                                            bootstraps.insert(id, bootstrap);
+                                            idle.p2p_activity(true);
+                                        }
+                                        Err(message) => {
+                                            ws.send(p2p_done(
+                                                &id,
+                                                p2p::Diagnostic {
+                                                    stage: "remote_launch".into(),
+                                                    message,
+                                                    ..p2p::Diagnostic::default()
+                                                },
+                                            ))
+                                            .map_err(|e| e.to_string())?;
+                                        }
                                     }
                                 }
                                 "p2p_stop" => {
@@ -644,8 +664,12 @@ fn once(
     })
 }
 
-fn p2p_done(id: &str) -> Message {
-    Message::Text(json!({"type": "p2p_done", "id": id}).to_string().into())
+fn p2p_done(id: &str, diagnostic: p2p::Diagnostic) -> Message {
+    Message::Text(
+        json!({"type": "p2p_done", "id": id, "p2p_diagnostic": diagnostic})
+            .to_string()
+            .into(),
+    )
 }
 
 fn duration_text(duration: Duration) -> String {

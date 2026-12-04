@@ -413,13 +413,24 @@ func NormalizePathPrefix(prefix string) (string, error) {
 // Message carries transport requests and bootstrap notifications. Terminal
 // request and result bodies are opaque to this package.
 type Message struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id,omitempty"`
-	Request   json.RawMessage `json:"request,omitempty"`
-	Data      json.RawMessage `json:"data,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	LatencyMS int64           `json:"latency_ms,omitempty"`
-	P2P       *P2PLaunch      `json:"p2p,omitempty"`
+	Type          string          `json:"type"`
+	ID            string          `json:"id,omitempty"`
+	Request       json.RawMessage `json:"request,omitempty"`
+	Data          json.RawMessage `json:"data,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	LatencyMS     int64           `json:"latency_ms,omitempty"`
+	P2P           *P2PLaunch      `json:"p2p,omitempty"`
+	P2PDiagnostic *P2PDiagnostic  `json:"p2p_diagnostic,omitempty"`
+}
+
+// P2PDiagnostic is advisory device output, scoped to one bootstrap command.
+// It never contains negotiation credentials or the bootstrap script itself.
+type P2PDiagnostic struct {
+	Stage           string `json:"stage"`
+	Message         string `json:"message"`
+	ExitCode        *int   `json:"exit_code,omitempty"`
+	OutputTail      string `json:"output_tail,omitempty"`
+	OutputTruncated bool   `json:"output_truncated,omitempty"`
 }
 
 // P2PLaunch runs a built-in bootstrap without putting its short-lived credential

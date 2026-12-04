@@ -1,11 +1,15 @@
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = New-Object Text.UTF8Encoding $false
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Set-P2PStage([string]$Name) { [Console]::Error.WriteLine('AGENTERM_P2P_STAGE=' + $Name) }
+Set-P2PStage 'detect_platform'
 $platform = 'windows'
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'ARM64' { 'arm64' } 'AMD64' { 'amd64' } default { throw 'Unsupported p2p-cli architecture' } }
 switch ("$platform/$arch") {
 @ASSET_CASES@
   default { throw 'No p2p-cli artifact for this platform' }
 }
+Set-P2PStage 'prepare_cache'
 $cache = Join-Path $env:LOCALAPPDATA "agenterm\p2p-cli\@VERSION@-$expected"
 $bin = Join-Path $cache 'p2p-cli.exe'
 if ('@MODE@' -eq 'stop') {
@@ -13,10 +17,12 @@ if ('@MODE@' -eq 'stop') {
   exit 0
 }
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
+Set-P2PStage 'verify_binary'
 if (!(Test-Path -LiteralPath $bin) -or ((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash.ToLower() -ne $expected)) {
   $tmp = Join-Path $cache ('download-' + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
+    Set-P2PStage 'download'
     $format = 'raw'
     $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
     if ($tar) {
@@ -36,18 +42,22 @@ if (!(Test-Path -LiteralPath $bin) -or ((Get-FileHash -LiteralPath $bin -Algorit
     if ($format -ne 'raw') {
       $hashFile = Join-Path $tmp 'archive.sha256'
       Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($url + '.sha256') -OutFile $hashFile
+      Set-P2PStage 'verify_archive'
       $archiveHash = (Get-Content -Raw -LiteralPath $hashFile).Trim()
       if ($archiveHash -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $archiveHash) { throw 'p2p-cli archive checksum mismatch' }
+      Set-P2PStage 'extract'
       if ($format -eq 'tar.xz') {
         & $tar.Source -xf $download -C $tmp 'p2p-cli.exe'
         if ($LASTEXITCODE -ne 0) { throw 'Failed to extract p2p-cli archive' }
       } else { Expand-Archive -LiteralPath $download -DestinationPath $tmp }
     } else { Move-Item -LiteralPath $download -Destination (Join-Path $tmp 'p2p-cli.exe') }
     $staged = Join-Path $tmp 'p2p-cli.exe'
+    Set-P2PStage 'verify_binary'
     if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw 'p2p-cli checksum mismatch' }
     Move-Item -Force -LiteralPath $staged -Destination $bin
   } finally { Remove-Item -Recurse -Force -LiteralPath $tmp }
 }
+Set-P2PStage 'remote_launch'
 $config = $env:AGENTERM_P2P_CONFIG_B64
 if (!$config) { $config = '@CONFIG_B64@' }
 if (!$config) { throw 'Missing P2P negotiation parameters' }
@@ -69,6 +79,7 @@ $process.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
+  Set-P2PStage 'remote_registration'
   $null = $process.Start()
   $stdout = $process.StandardOutput.ReadToEndAsync()
   $stderr = $process.StandardError.ReadToEndAsync()

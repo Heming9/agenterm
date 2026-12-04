@@ -19,9 +19,9 @@ import (
 
 // Version the private API independently of release versions. Additive changes
 // remain compatible; incompatible changes require a new API version.
-// Version 14 changes online single-device credential and reconnection behavior.
-// An older runtime cannot safely serve the new frontend contract.
-const controlVersion = "14"
+// Version 15 returns structured P2P failures in runtime results. Older
+// frontends must not interpret a failed bootstrap result as successful pairing.
+const controlVersion = "15"
 const controlVersionHeader = "X-Agenterm-Control-Version"
 
 type control interface {

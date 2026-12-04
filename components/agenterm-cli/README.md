@@ -106,6 +106,10 @@ natural terminal scrollback and command completion footers.
 - P2P file transfers through the server's `p2p_transfer_start` tool. The client
   runs the verified native helper in the foreground and stops it when the
   WebSocket connection ends.
+  On Windows, P2P start/stop scripts use Windows PowerShell's default module
+  search path rather than inheriting `PSModulePath` from a PowerShell 7 parent.
+  This is scoped to the bootstrap child and does not change the user's module
+  configuration or execution policy.
 
 ## Networking and portability
 

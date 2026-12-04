@@ -35,14 +35,19 @@ type p2pStartData struct {
 	LocalID     string
 	RemoteID    string
 	LocalConfig json.RawMessage
+	Diagnostic  *protocol.P2PDiagnostic
+	Pending     bool
 }
 type p2pStartResult struct {
-	ConnectionID     string `json:"connection_id"`
-	LocalClientID    string `json:"local_client_id"`
-	RemoteClientID   string `json:"remote_client_id"`
-	State            string `json:"state"`
-	ShellScript      string `json:"shell_script"`
-	PowershellScript string `json:"powershell_script"`
+	ConnectionID     string                  `json:"connection_id,omitempty"`
+	LocalClientID    string                  `json:"local_client_id,omitempty"`
+	RemoteClientID   string                  `json:"remote_client_id,omitempty"`
+	State            string                  `json:"state"`
+	ShellScript      string                  `json:"shell_script,omitempty"`
+	PowershellScript string                  `json:"powershell_script,omitempty"`
+	Error            string                  `json:"error,omitempty"`
+	Diagnostic       *protocol.P2PDiagnostic `json:"diagnostic,omitempty"`
+	Retryable        bool                    `json:"retryable,omitempty"`
 }
 type p2pRoom struct {
 	id, owner, localToken, remoteToken, localID, remoteID, commandID string
@@ -52,6 +57,7 @@ type p2pRoom struct {
 	created                                                          time.Time
 	ready                                                            chan struct{}
 	offer, answer                                                    []byte
+	diagnostic                                                       *protocol.P2PDiagnostic
 }
 type p2pSignalInput struct {
 	Identity                       requestIdentity
@@ -91,6 +97,7 @@ func (s *runtimeState) p2pCommandDoneLocked(c *client, m protocol.Message) {
 			room.closed = true
 			if !room.remoteRegistered {
 				room.error = "remote p2p-cli initialization failed"
+				room.diagnostic = sanitizeP2PDiagnostic(s, room, m.P2PDiagnostic)
 			}
 			room.notify()
 		}
@@ -119,7 +126,7 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 	}
 	if !in.Manifest.Supports(c.info.Environment.Platform, c.info.Environment.Arch) {
 		s.mu.Unlock()
-		return p2pStartData{}, errors.New("p2p-cli artifact unavailable for remote platform")
+		return p2pStartData{Diagnostic: &protocol.P2PDiagnostic{Stage: "remote_platform", Message: "p2p-cli artifact unavailable for remote platform"}}, nil
 	}
 	if s.p2pRooms == nil {
 		s.p2pRooms = make(map[string]*p2pRoom)
@@ -168,9 +175,10 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 			s.mu.Lock()
 			room.closed = true
 			room.error = "cannot start remote P2P component"
+			room.diagnostic = &protocol.P2PDiagnostic{Stage: "remote_launch", Message: room.error}
 			room.notify()
 			s.mu.Unlock()
-			return p2pStartData{}, err
+			return p2pStartData{Diagnostic: &protocol.P2PDiagnostic{Stage: "remote_launch", Message: "cannot start remote P2P component"}}, nil
 		}
 	}
 	// Wait only for registration. Waiting for ICE here would deadlock the Agent bootstrap.
@@ -181,12 +189,25 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 	case <-ctx.Done():
 		return p2pStartData{}, ctx.Err()
 	case <-timer.C:
-		return p2pStartData{}, errors.New("remote P2P component still initializing; retry p2p_transfer_start")
+		s.mu.Lock()
+		pending := !room.remoteRegistered && !room.closed
+		s.mu.Unlock()
+		if pending {
+			return p2pStartData{Pending: true, Diagnostic: &protocol.P2PDiagnostic{Stage: "remote_registration", Message: "remote P2P component still initializing; retry p2p_transfer_start; the running helper has not been stopped"}}, nil
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if room.closed || room.error != "" {
-		return p2pStartData{}, fmt.Errorf("P2P initialization failed: %s", room.error)
+		diagnostic := room.diagnostic
+		if diagnostic == nil {
+			reason := room.error
+			if reason == "" {
+				reason = "remote helper exited before it became available"
+			}
+			diagnostic = &protocol.P2PDiagnostic{Stage: "remote_bootstrap", Message: reason + "; client did not provide bootstrap diagnostics"}
+		}
+		return p2pStartData{Diagnostic: diagnostic}, nil
 	}
 	return p2pStartData{BaseURL: publicBase(s.clientURL), Session: room.id, LocalID: room.localID, RemoteID: room.remoteID, LocalConfig: p2pConfig(publicBase(s.clientURL), room, false)}, nil
 }
@@ -337,12 +358,23 @@ func (s *frontend) p2pManifest() (p2p.Manifest, error) {
 func (s *frontend) p2pTransferStart(ctx context.Context, secret string, args p2pStartArgs) (p2pStartResult, error) {
 	manifest, err := s.p2pManifest()
 	if err != nil {
-		return p2pStartResult{}, err
+		return p2pFailureResult(&protocol.P2PDiagnostic{Stage: "server_components", Message: err.Error()}, false), nil
 	}
 	data, err := controlCall[p2pStartData](ctx, s.control, "p2p/start", p2pStartInput{Secret: secret, ClientID: args.ClientID, Manifest: manifest})
 	if err != nil {
 		return p2pStartResult{}, err
 	}
+	if data.Diagnostic != nil {
+		return p2pFailureResult(data.Diagnostic, data.Pending), nil
+	}
 	sh, ps := p2p.Scripts(manifest, data.BaseURL, data.LocalConfig, false, false)
 	return p2pStartResult{ConnectionID: data.Session, LocalClientID: data.LocalID, RemoteClientID: data.RemoteID, State: "waiting_for_agent", ShellScript: sh, PowershellScript: ps}, nil
+}
+
+func p2pFailureResult(diagnostic *protocol.P2PDiagnostic, pending bool) p2pStartResult {
+	state, prefix := "failed", "P2P initialization failed"
+	if pending {
+		state, prefix = "initializing", "P2P initialization pending"
+	}
+	return p2pStartResult{State: state, Error: fmt.Sprintf("%s [%s]: %s", prefix, diagnostic.Stage, diagnostic.Message), Diagnostic: diagnostic, Retryable: pending}
 }
