@@ -22,6 +22,8 @@ pub const SUPPORTED: bool = cfg!(any(
 const CONFIG: &str = "AGENTERM_P2P_CONFIG_B64";
 const POLL: Duration = Duration::from_millis(25);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const OUTPUT_READS_PER_POLL: usize = 4;
+const FINAL_OUTPUT_READS: usize = 16;
 
 #[derive(Deserialize)]
 pub struct Launch {
@@ -243,7 +245,7 @@ fn run(
     )?;
     let result = (|| -> io::Result<bool> {
         while !canceled.load(Ordering::SeqCst) {
-            drain_output(&mut reader, reporter, id, capture);
+            drain_output(&mut reader, reporter, id, capture, OUTPUT_READS_PER_POLL);
             if !process.running()? {
                 return Ok(true);
             }
@@ -253,9 +255,7 @@ fn run(
     })();
     stop(&launch.stop_script, directory);
     let status = process.finish();
-    while ready_bytes(&reader) > 0 {
-        drain_output(&mut reader, reporter, id, capture);
-    }
+    drain_output(&mut reader, reporter, id, capture, FINAL_OUTPUT_READS);
     if result? {
         Ok(status?.code().unwrap_or(-1))
     } else {
@@ -263,11 +263,17 @@ fn run(
     }
 }
 
-fn drain_output(reader: &mut io::PipeReader, reporter: &Reporter, id: &str, capture: &mut Capture) {
-    // Limit progress per pass even when the helper continuously generates
-    // output. Never wait for EOF, which a descendant could keep open.
+fn drain_output(
+    reader: &mut io::PipeReader,
+    reporter: &Reporter,
+    id: &str,
+    capture: &mut Capture,
+    read_limit: usize,
+) {
+    // Poll may report a closed pipe as readable. A zero-byte read ends the
+    // drain, and a read budget bounds work even if a descendant keeps writing.
     let mut buffer = [0; 4096];
-    for _ in 0..4 {
+    for _ in 0..read_limit {
         let ready = ready_bytes(reader).min(buffer.len());
         if ready == 0 {
             break;
