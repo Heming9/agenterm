@@ -42,7 +42,7 @@ gemini mcp add --transport http --scope user agenterm https://agenterm.net/mcp
 
 1. 告诉 Agent 要完成的任务，让它为目标电脑创建邀请。
 2. 将邀请短链接私下发给目标电脑的使用者。服务端未提供短链接时，发送适合对方系统的连接命令。管理密钥和 `control_token` 由 Agent 保管。
-3. 在目标电脑上打开邀请链接，或直接运行收到的连接命令。已安装新版 Rust CLI 时，可在受邀页选择「用过」和「打开终端版」。也可以选择「手动下载客户端」，运行后粘贴页面上的连接令牌。核对服务器并允许或拒绝远控的操作都在 CLI 内完成。
+3. 在目标电脑上打开邀请链接，或直接运行收到的连接命令。在邀请页选择「用过」或「没有」后，步骤 2 会显示「使用连接令牌」和「手动下载客户端」。已安装新版 Rust CLI 时，可选择「用过」和「打开终端版」。核对服务器并允许或拒绝远控的操作都在 CLI 内完成。
 4. 保持 Agent 对话进行，等待设备上线后开始任务。对方可在客户端查看命令和输出，随时断开连接。
 5. 完成后关闭客户端或断开连接。
 
@@ -60,7 +60,7 @@ gemini mcp add --transport http --scope user agenterm https://agenterm.net/mcp
 
 目前维护的客户端为 [Rust CLI](../components/agenterm-cli/README.md)。粘贴连接令牌或短码地址即可连接。使用方向键或鼠标滚轮浏览，拖选文字复制。选中文字后可按 Esc 取消选择，再按 Ctrl+C 断开。临时连接会退出客户端，持久连接会返回连接界面。
 
-下载直链为 `GET /downloads/client/{os}/{arch}`，也支持 `HEAD`，无需令牌。系统可选 `windows`、`macos` 或 `linux`，架构可选 `amd64` 或 `arm64`。Windows 返回 `.exe`，macOS 和 Linux 返回 `.tar.gz`。自托管时在路径前加上 Server 配置的 URL 前缀。
+下载直链为 `GET /downloads/client/{os}/{arch}`，也支持 `HEAD`，无需令牌。系统可选 `windows`、`macos` 或 `linux`，架构可选 `amd64` 或 `arm64`。接口直接返回可执行文件，Windows 文件带 `.exe` 后缀。macOS 和 Linux 下载后可用 `chmod +x <文件名>` 添加执行权限。自托管时在路径前加上 Server 配置的 URL 前缀。
 
 临时连接空闲五分钟后自动断开，执行命令的时间不计入空闲时长。持久连接会保持到主动断开。无论从哪种入口打开邀请，都在 CLI 的授权提示中选择连接模式，默认预选临时连接。详见 [Rust CLI 的浏览器协议注册说明](../components/agenterm-cli/README.md#protocol-links)。
 

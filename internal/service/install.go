@@ -203,7 +203,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 
 // Serve the bundled client through versioned assets and stable platform links.
 func downloadHandler(tag string, assets fs.FS) http.Handler {
-	assets = components.Downloads(assets, "agenterm-client-cli")
+	versionedAssets := components.Downloads(assets, "agenterm-client-cli")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writeControlError(w, methodNotAllowed("GET, HEAD"))
@@ -245,7 +245,7 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			writeNotFound(w)
 			return
 		}
-		http.ServeFileFS(w, r, assets, name)
+		http.ServeFileFS(w, r, versionedAssets, name)
 	})
 }
 
@@ -257,7 +257,7 @@ func clientDownloadName(target string) string {
 	name := "agenterm-client-cli-" + platform + "-" + arch
 	switch platform {
 	case "macos", "linux":
-		return name + ".tar.gz"
+		return name
 	case "windows":
 		return name + ".exe"
 	default:

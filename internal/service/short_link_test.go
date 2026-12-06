@@ -106,8 +106,15 @@ func TestShortLinkPage(t *testing.T) {
 				if !strings.Contains(content, `src="data:image/webp;base64,`) || !strings.Contains(content, "打开终端版") {
 					t.Fatal("incorrect page content")
 				}
-				if !strings.Contains(content, "手动下载客户端") {
-					t.Fatal("Chinese manual download entry is missing")
+				_, step, found := strings.Cut(content, `<section class="section" id="connection-step" hidden>`)
+				step, _, closed := strings.Cut(step, "</section>")
+				tokenPosition := strings.Index(step, "<summary>使用连接令牌</summary>")
+				downloadPosition := strings.Index(step, `id="manual-download" open`)
+				if !found || !closed || tokenPosition < 0 || downloadPosition <= tokenPosition || !strings.Contains(step, "<summary>手动下载客户端</summary>") {
+					t.Fatal("token and manual downloads must appear in order within the initially hidden connection step")
+				}
+				if strings.Contains(content, "连接后保持 Agenterm 运行") {
+					t.Fatal("obsolete connection reminder is still displayed")
 				}
 				for _, target := range []string{"windows/amd64", "windows/arm64", "macos/amd64", "macos/arm64", "linux/amd64", "linux/arm64"} {
 					if !strings.Contains(content, `href="`+prefix+"/downloads/client/"+target+`"`) {

@@ -120,26 +120,24 @@ func TestReleaseDownloads(t *testing.T) {
 }
 
 func TestDirectClientDownloads(t *testing.T) {
-	data := []byte(strings.Repeat("client binary\n", 100))
-	expected := installerFixture(t, data)
 	targets := []struct{ path, name string }{
 		{"windows/amd64", "agenterm-client-cli-windows-amd64.exe"},
 		{"windows/arm64", "agenterm-client-cli-windows-arm64.exe"},
-		{"macos/amd64", "agenterm-client-cli-macos-amd64.tar.gz"},
-		{"macos/arm64", "agenterm-client-cli-macos-arm64.tar.gz"},
-		{"linux/amd64", "agenterm-client-cli-linux-amd64.tar.gz"},
-		{"linux/arm64", "agenterm-client-cli-linux-arm64.tar.gz"},
+		{"macos/amd64", "agenterm-client-cli-macos-amd64"},
+		{"macos/arm64", "agenterm-client-cli-macos-arm64"},
+		{"linux/amd64", "agenterm-client-cli-linux-amd64"},
+		{"linux/arm64", "agenterm-client-cli-linux-arm64"},
 	}
 	source := fstest.MapFS{}
 	for _, target := range targets {
-		source[strings.TrimSuffix(target.name, ".tar.gz")] = &fstest.MapFile{Data: data}
+		source[target.name] = &fstest.MapFile{Data: []byte("client binary for " + target.path)}
 	}
 	s := &runtimeState{clientURL: "wss://example.test/tools/remote/client"}
 	handler := s.routes("v1.2.3", source)
 	const base = "/tools/remote/downloads/client/"
 	for _, target := range targets {
 		t.Run(target.path, func(t *testing.T) {
-			want := expected[target.name]
+			want := source[target.name].Data
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, httptest.NewRequest(method, base+target.path, nil))

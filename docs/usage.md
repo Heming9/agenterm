@@ -42,7 +42,7 @@ For self-hosting, use the MCP address printed at startup and configure your agen
 
 1. Describe the task to your agent and ask it to create an invitation for the target computer.
 2. Privately send the invitation link to the person at the target computer. When the server issues an invitation without a short link, share the connection command for their operating system. Keep the management key and `control_token` with the agent.
-3. On the target computer, open the invitation link or run the shared connection command. If you have the updated Rust CLI, choose **I have**, then **Open terminal app**. You can also choose **Download the client manually**, run it, and paste the connection token from the page. Review the server and approve or deny remote control in the CLI.
+3. On the target computer, open the invitation link or run the shared connection command. Choose **I have** or **Not yet** to see **Use a connection token** and **Download the client manually** in step 2. If you have the updated Rust CLI, choose **I have**, then **Open terminal app**. Review the server and approve or deny remote control in the CLI.
 4. Keep the agent conversation active while the device connects, then start the task. The other person can see commands and output in the client and disconnect at any time.
 5. Close or disconnect the client when finished.
 
@@ -60,7 +60,7 @@ After a successful persistent connection, the client saves the server address lo
 
 The maintained client is the [Rust CLI](../components/agenterm-cli/README.md). Paste a connection token or short-code address to connect. Use the arrow keys or mouse wheel to scroll and drag to select and copy text. Press Esc to clear a selection, then Ctrl+C to disconnect. Temporary connections exit, while persistent connections return to the connection form.
 
-Use `GET /downloads/client/{os}/{arch}` to download the bundled client without a token. The endpoint also accepts `HEAD`. Use `windows`, `macos`, or `linux` for the operating system and `amd64` or `arm64` for the architecture. Windows downloads are `.exe` files. macOS and Linux downloads are `.tar.gz` archives. On a self-hosted server, prepend the configured URL prefix.
+Use `GET /downloads/client/{os}/{arch}` to download the executable without a token. The endpoint also accepts `HEAD`. Use `windows`, `macos`, or `linux` for the operating system and `amd64` or `arm64` for the architecture. Windows filenames end in `.exe`. On macOS and Linux, use `chmod +x <filename>` to make the downloaded file executable. On a self-hosted server, prepend the configured URL prefix.
 
 Temporary connections disconnect after five minutes of inactivity, excluding time spent running commands. Persistent connections stay open until disconnected. Regardless of how you open the invitation, choose the mode in the CLI's authorization prompt, which preselects temporary. See [how the Rust CLI registers browser links](../components/agenterm-cli/README.md#protocol-links).
 
