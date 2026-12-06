@@ -118,3 +118,55 @@ func TestReleaseDownloads(t *testing.T) {
 		t.Fatalf("development server exposed installer: %d", w.Code)
 	}
 }
+
+func TestDirectClientDownloads(t *testing.T) {
+	data := []byte(strings.Repeat("client binary\n", 100))
+	expected := installerFixture(t, data)
+	targets := []struct{ path, name string }{
+		{"windows/amd64", "agenterm-client-cli-windows-amd64.exe"},
+		{"windows/arm64", "agenterm-client-cli-windows-arm64.exe"},
+		{"macos/amd64", "agenterm-client-cli-macos-amd64.tar.gz"},
+		{"macos/arm64", "agenterm-client-cli-macos-arm64.tar.gz"},
+		{"linux/amd64", "agenterm-client-cli-linux-amd64.tar.gz"},
+		{"linux/arm64", "agenterm-client-cli-linux-arm64.tar.gz"},
+	}
+	source := fstest.MapFS{}
+	for _, target := range targets {
+		source[strings.TrimSuffix(target.name, ".tar.gz")] = &fstest.MapFile{Data: data}
+	}
+	s := &runtimeState{clientURL: "wss://example.test/tools/remote/client"}
+	handler := s.routes("v1.2.3", source)
+	const base = "/tools/remote/downloads/client/"
+	for _, target := range targets {
+		t.Run(target.path, func(t *testing.T) {
+			want := expected[target.name]
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(method, base+target.path, nil))
+				if w.Code != http.StatusOK || w.Header().Get("Content-Disposition") != fmt.Sprintf("attachment; filename=%q", target.name) ||
+					w.Header().Get("Content-Length") != fmt.Sprint(len(want)) || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("%s status %d, headers %v", method, w.Code, w.Header())
+				}
+				if method == http.MethodGet && !bytes.Equal(w.Body.Bytes(), want) || method == http.MethodHead && w.Body.Len() != 0 {
+					t.Fatalf("incorrect %s body", method)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, base + "android/arm64", http.StatusNotFound},
+		{http.MethodGet, base + "linux/386", http.StatusNotFound},
+		{http.MethodGet, base + "linux/amd64/SHA256SUMS", http.StatusNotFound},
+		{http.MethodGet, "/downloads/client/windows/amd64", http.StatusNotFound},
+		{http.MethodPost, base + "windows/amd64", http.StatusMethodNotAllowed},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+	}
+}

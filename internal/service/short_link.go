@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -74,14 +75,16 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 		fallback = validity
 	}
 	var rendered bytes.Buffer
+	downloadBase := path.Join(path.Dir(path.Dir(pageURL.Path)), clientDownloadPath)
 	if err := shortLinkPage.Execute(&rendered, struct {
 		Windows, Shell, Token, Version    string
 		Language                          string
+		DownloadBase                      string
 		Text                              map[string]string
 		CountdownLabel, CountdownFallback string
 		Remaining                         int64
 		CLIURL                            template.URL
-	}{windows, shell, entry.Token, version.Current, lang, shortLinkTexts[lang], label, fallback, remaining, template.URL(cliURL)}); err != nil {
+	}{windows, shell, entry.Token, version.Current, lang, downloadBase, shortLinkTexts[lang], label, fallback, remaining, template.URL(cliURL)}); err != nil {
 		writeStatusError(w, http.StatusInternalServerError, "Unable to render invitation page")
 		return
 	}

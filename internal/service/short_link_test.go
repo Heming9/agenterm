@@ -106,6 +106,14 @@ func TestShortLinkPage(t *testing.T) {
 				if !strings.Contains(content, `src="data:image/webp;base64,`) || !strings.Contains(content, "打开终端版") {
 					t.Fatal("incorrect page content")
 				}
+				if !strings.Contains(content, "手动下载客户端") {
+					t.Fatal("Chinese manual download entry is missing")
+				}
+				for _, target := range []string{"windows/amd64", "windows/arm64", "macos/amd64", "macos/arm64", "linux/amd64", "linux/arm64"} {
+					if !strings.Contains(content, `href="`+prefix+"/downloads/client/"+target+`"`) {
+						t.Fatalf("missing download link for %s", target)
+					}
+				}
 			}
 			reqHead, _ := http.NewRequest(http.MethodHead, link, nil)
 			reqHead.Header.Set("Accept", "text/html")
@@ -167,6 +175,9 @@ func TestShortLinkPage(t *testing.T) {
 				}
 				body := string(data)
 				english := html.UnescapeString(body)
+				if !strings.Contains(english, "Download the client manually") {
+					t.Fatal("English manual download entry is missing")
+				}
 				if !strings.Contains(english, "updated Agenterm terminal client to review and authorize remote control") || strings.Contains(english, `<dialog`) {
 					t.Fatal("invitation page should hand authorization off to the CLI")
 				}

@@ -26,6 +26,7 @@ var safeShellURL = regexp.MustCompile(`^[A-Za-z0-9._~:/%-]+$`)
 var safeWindowsURL = regexp.MustCompile(`^[A-Za-z0-9._~:/-]+$`)
 
 const shortCodeLength = 6
+const clientDownloadPath = "/downloads/client/"
 
 // connectionPageURL derives the public page address from the device credential.
 func connectionPageURL(token, code string) (*url.URL, error) {
@@ -200,8 +201,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 	})
 }
 
-// Only the bundled Client CLI version and its release download filenames are public.
-// Source executables, selected archive formats and their checksums are public.
+// Serve the bundled client through versioned assets and stable platform links.
 func downloadHandler(tag string, assets fs.FS) http.Handler {
 	assets = components.Downloads(assets, "agenterm-client-cli")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,12 +209,28 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			writeControlError(w, methodNotAllowed("GET, HEAD"))
 			return
 		}
-		prefix := "/downloads/" + tag + "/"
-		if !validDownloadTag.MatchString(tag) || !strings.HasPrefix(r.URL.Path, prefix) {
+		if !validDownloadTag.MatchString(tag) {
 			writeNotFound(w)
 			return
 		}
-		name := strings.TrimPrefix(r.URL.Path, prefix)
+		if target, ok := strings.CutPrefix(r.URL.Path, clientDownloadPath); ok {
+			name := clientDownloadName(target)
+			if name == "" {
+				writeNotFound(w)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			http.ServeFileFS(w, r, assets, name)
+			return
+		}
+		name, ok := strings.CutPrefix(r.URL.Path, "/downloads/"+tag+"/")
+		if !ok {
+			writeNotFound(w)
+			return
+		}
 		if name == "install.sh" || name == "install.ps1" {
 			script, err := installer.Script(name)
 			if err != nil {
@@ -231,6 +247,22 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 		}
 		http.ServeFileFS(w, r, assets, name)
 	})
+}
+
+func clientDownloadName(target string) string {
+	platform, arch, _ := strings.Cut(target, "/")
+	if arch != "amd64" && arch != "arm64" {
+		return ""
+	}
+	name := "agenterm-client-cli-" + platform + "-" + arch
+	switch platform {
+	case "macos", "linux":
+		return name + ".tar.gz"
+	case "windows":
+		return name + ".exe"
+	default:
+		return ""
+	}
 }
 
 var downloadArchive = regexp.MustCompile(`^agenterm-client-cli-((macos|linux)-(amd64|arm64)(\.(tar\.xz|tar\.gz))?|windows-(amd64|arm64)(\.exe|\.tar\.xz|\.zip))$`)
