@@ -105,7 +105,6 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 	}
 }
 
-// The runtime tracks the first-connection deadline and later offline expiry.
 func connectionValidity(entry installerInvitation) string {
 	deadline, err := time.Parse(time.RFC3339, entry.TokenExpiresAt)
 	if err != nil {
@@ -113,10 +112,10 @@ func connectionValidity(entry installerInvitation) string {
 	}
 	deadlineText := deadline.In(time.FixedZone("北京时间", 8*60*60)).Format("2006-01-02 15:04:05") + "（北京时间）"
 	if entry.TokenState == "offline" {
-		return "设备已断开，连接令牌和一键命令有效至 " + deadlineText + "；过期后请重新生成连接信息。"
+		return "设备已断开，可用同一连接令牌或一键命令重连，有效至 " + deadlineText + "。"
 	}
 	if entry.TokenState == "initial" {
-		return "首次连接前，连接令牌和一键命令有效至 " + deadlineText + "；过期后请重新生成连接信息，已连接设备不受影响。"
+		return "连接令牌和一键命令有效至 " + deadlineText + "。到期后，已连接设备可继续使用。"
 	}
 	return "暂时无法获取到期时间，请联系邀请发起人确认。"
 }
@@ -159,7 +158,7 @@ func englishConnectionValidity(entry installerInvitation) string {
 	if err != nil || (entry.TokenState != "initial" && entry.TokenState != "offline") {
 		return "Expiration time unavailable. Please contact the sender."
 	}
-	return "Token expires at " + deadline.UTC().Format("2006-01-02 15:04:05") + " UTC."
+	return "You can connect or reconnect until " + deadline.UTC().Format("2006-01-02 15:04:05") + " UTC. Online devices stay connected after expiry."
 }
 
 // Explicit gzip preferences override the wildcard; q=0 forbids compression.

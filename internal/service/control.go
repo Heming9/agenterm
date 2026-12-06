@@ -295,7 +295,8 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 		// client or disclose its token. Keep it for reconnect after disconnect.
 		candidate := s.tokens[entry.Token]
 		owner := s.clientOwners[candidate]
-		if !s.multiDevice[candidate] && (s.connecting[candidate] > 0 || s.hasClientLocked(candidate)) {
+		online := s.hasClientLocked(candidate)
+		if !s.multiDevice[candidate] && (s.connecting[candidate] > 0 || online) {
 			return installerInvitation{}, localizedError(protocol.InvalidInvitation, "invitation.invalid.expired.or.already.used")
 		}
 		if !in.Consume && owner != nil {
@@ -303,7 +304,7 @@ func (s *runtimeState) controlHandler(shutdown ...context.CancelFunc) http.Handl
 				entry.TokenExpiresAt = owner.expires.UTC().Format(time.RFC3339)
 			}
 			entry.TokenState = "initial"
-			if owner.used {
+			if owner.used && !online {
 				entry.TokenState = "offline"
 			}
 		}

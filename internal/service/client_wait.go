@@ -42,8 +42,9 @@ func (s *runtimeState) waitForClients(ctx context.Context, secret string, wait t
 		}
 		s.mu.Lock()
 		now := time.Now()
+		clients := s.listClientsLocked(secret)
 		// Observe expiry even before the periodic token cleanup runs.
-		if owner := s.clientOwners[secret]; owner != nil && !owner.expires.IsZero() {
+		if owner := s.clientOwners[secret]; len(clients) == 0 && owner != nil && !owner.expires.IsZero() {
 			if !now.Before(owner.expires) {
 				s.cleanupTokensLocked(now)
 				s.mu.Unlock()
@@ -56,7 +57,6 @@ func (s *runtimeState) waitForClients(ctx context.Context, secret string, wait t
 			s.mu.Unlock()
 			return nil, localizedError(protocol.Unauthorized, "valid.client.token.is.required")
 		}
-		clients := s.listClientsLocked(secret)
 		if len(clients) > 0 || !now.Before(deadline) {
 			s.mu.Unlock()
 			return clients, nil

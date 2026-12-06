@@ -140,6 +140,37 @@ func TestFailedTakeoverKeepsCurrentDevice(t *testing.T) {
 	defer second.Close()
 }
 
+func TestTakeoverHandshakeExpiresWithoutDisplacingCurrentDevice(t *testing.T) {
+	h := newMultiHarness(t, 1)
+	token, err := protocol.Decode(h.create(t, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{"Authorization": {"Bearer " + token.Secret}, version.Header: {version.Protocol}}
+	first, resp, err := websocket.DefaultDialer.Dial(token.ConnectionURL(), headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	online, err := h.s.waitForClients(t.Context(), token.Secret, time.Second)
+	if err != nil || len(online) != 1 {
+		t.Fatalf("initial device did not register: %v, %v", online, err)
+	}
+	peer, finished := holdHandshake(t, h.s, token, resp.Header.Get(protocol.ResumeCredentialHeader))
+	h.s.mu.Lock()
+	h.s.clientOwners[token.Secret].expires = time.Now().Add(-time.Second)
+	h.s.mu.Unlock()
+
+	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.Copy(io.Discard, peer); err != nil {
+		t.Fatal(err)
+	}
+	<-finished
+	if got := h.s.listClients(token.Secret); len(got) != 1 || got[0].ID != online[0].ID {
+		t.Fatalf("expired takeover displaced the online device: %v", got)
+	}
+}
+
 func TestPendingMultiDeviceHandshakeReservesIPSlot(t *testing.T) {
 	h := newMultiHarness(t, 1)
 	token, err := protocol.Decode(h.create(t, true))
@@ -165,7 +196,7 @@ func TestPendingMultiDeviceHandshakeReservesIPSlot(t *testing.T) {
 	defer retry.Close()
 }
 
-func TestIncompleteHandshakeDoesNotEvictUnusedInvitations(t *testing.T) {
+func TestHandshakesPreserveUnusedInvitations(t *testing.T) {
 	h := newMultiHarness(t, 4)
 	device := h.create(t, true)
 	h.connect(t, device, "first")
@@ -182,7 +213,7 @@ func TestIncompleteHandshakeDoesNotEvictUnusedInvitations(t *testing.T) {
 	<-finished
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	if h.s.tokens[oldest] != "" || h.s.tokens[second] == "" || h.s.tokens[third] == "" {
-		t.Fatal("only the completed connection should reclaim an invitation")
+	if h.s.tokens[oldest] == "" || h.s.tokens[second] == "" || h.s.tokens[third] == "" {
+		t.Fatal("connection displaced a pending invitation")
 	}
 }

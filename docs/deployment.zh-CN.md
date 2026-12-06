@@ -151,7 +151,7 @@ agenterm-server -help
 | `-passwd` | 直接指定 MCP 管理密钥。密钥会出现在启动进程的命令行中。 |
 | `-passwd-file` | 从文件读取单行 MCP 管理密钥。与 `-passwd` 二选一。启用认证且两项都省略时，首次启动自动生成密钥。 |
 | `-no-password` | 允许无需密码访问 MCP 管理接口。与 `-passwd`、`-passwd-file` 互斥。 |
-| `-max-clients-per-ip` | 每个邀请创建者 IP 的最大在线客户端数；默认 `0`，表示不限制。 |
+| `-max-clients-per-ip` | 每个邀请创建者 IP 的最大在线客户端数。在线客户端和待首次连接的邀请达到该上限时，服务端会拒绝创建新邀请。默认 `0`，表示不限制。 |
 | `-client-ip-header` | 用于读取客户端 IP 的可信请求头，头内须为单个 IP；默认留空，使用直连对端 IP。 |
 | `-enable-short-code` | 启用短码生成和兑换；默认禁用短码。 |
 | `-stdio` | 同时通过标准输入输出提供 MCP 管理接口，信任启动进程的用户。 |

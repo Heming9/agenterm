@@ -50,7 +50,9 @@ For self-hosting, use the MCP address printed at startup and configure your agen
 
 Short links and codes are available for single-device invitations when the server administrator enables short codes. To connect multiple computers, ask the agent for a multi-device invitation, share the connection command, and identify the target device before each operation.
 
-While a single device is connected, its short link, code, and connection token cannot start another connection. They become available again after disconnection if the token is still valid. The tenth successful short-code redemption retires the link and code. Opening the invitation page does not count toward that limit.
+The lifetime starts when the invitation is created. A device can reconnect with the same connection token until the deadline. After expiry, the server rejects new connections and reconnections. Devices that are already online stay connected.
+
+While a single device is connected, its short link, code, and connection token cannot start another connection. The tenth successful short-code redemption retires the link and code. Opening the invitation page does not count toward that limit.
 
 After a successful persistent connection, the client saves the server address locally. Entering a six-character code opens a list of saved servers; choose the one that issued it. The client contacts only the selected server and preserves its HTTP or HTTPS scheme. With no history, paste the short-code address as issued. The CLI uses HTTP for addresses without a scheme. For HTTPS, keep the `https://` prefix.
 

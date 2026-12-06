@@ -16,7 +16,7 @@ import (
 
 func TestMCPCreationUsesIssuingIP(t *testing.T) {
 	s := &runtimeState{enableShortCode: true, noPassword: true, clientIPHeader: "X-Real-IP", maxClientsPerIP: 1, clientURL: "wss://example.com/agenterm/client"}
-	call := func(remote, forwarded string) {
+	call := func(remote, forwarded string, wantError bool) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "/agenterm/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_client","arguments":{}}}`))
 		setMCPHeaders(r)
@@ -29,13 +29,13 @@ func TestMCPCreationUsesIssuingIP(t *testing.T) {
 				IsError bool `json:"isError"`
 			} `json:"result"`
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &payload) != nil || payload.Result.IsError {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &payload) != nil || payload.Result.IsError != wantError {
 			t.Fatalf("MCP creation failed: %d %s", w.Code, w.Body.String())
 		}
 	}
-	call("127.0.0.1:1234", "192.0.2.1")
-	call("127.0.0.1:1234", "192.0.2.2")
-	call("127.0.0.1:1234", "192.0.2.1") // same issuing IP evicts its own pending token
+	call("127.0.0.1:1234", "192.0.2.1", false)
+	call("127.0.0.1:1234", "192.0.2.2", false)
+	call("127.0.0.1:1234", "192.0.2.1", true)
 	counts := map[string]int{}
 	for _, owner := range s.clientOwners {
 		counts[owner.ip]++
@@ -76,34 +76,30 @@ func TestRequestIP(t *testing.T) {
 	}
 }
 
-func TestQuotaReclaimsOldestUnusedAndExpired(t *testing.T) {
+func TestQuotaPreservesValidInvitationsAndReclaimsExpired(t *testing.T) {
 	s := &runtimeState{enableShortCode: true, clientURL: "wss://example.com/agenterm/client", maxClientsPerIP: 2}
 	first, _ := s.createClient("192.0.2.1")
 	second, _ := s.createClient("192.0.2.1")
 	other, _ := s.createClient("192.0.2.2")
-	third, err := s.createClient("192.0.2.1")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.createClient("192.0.2.1"); publicControlError(err).Code != protocol.ConnectionLimitReached {
+		t.Fatalf("expected invitation quota error, got %v", err)
 	}
-	if _, ok := s.tokens[first["client_token"].(string)]; ok {
-		t.Fatal("oldest token retained")
-	}
-	if _, ok := s.shortCodes[first["short_code"].(string)]; ok {
-		t.Fatal("reclaimed invitation retained its short code")
-	}
-	for _, item := range []map[string]any{second, third, other} {
+	for _, item := range []map[string]any{first, second, other} {
 		if _, ok := s.tokens[item["client_token"].(string)]; !ok {
 			t.Fatal("valid token removed")
 		}
+		if _, ok := s.shortCodes[item["short_code"].(string)]; !ok {
+			t.Fatal("valid short code removed")
+		}
 	}
-	s.clientOwners[s.tokens[third["client_token"].(string)]].expires = time.Now().Add(-time.Second)
-	if _, err := s.createClient("192.0.2.2"); err != nil {
+	s.clientOwners[s.tokens[first["client_token"].(string)]].expires = time.Now().Add(-time.Second)
+	if _, err := s.createClient("192.0.2.1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.tokens[third["client_token"].(string)]; ok {
+	if _, ok := s.tokens[first["client_token"].(string)]; ok {
 		t.Fatal("expired unused token retained")
 	}
-	if _, ok := s.shortCodes[third["short_code"].(string)]; ok {
+	if _, ok := s.shortCodes[first["short_code"].(string)]; ok {
 		t.Fatal("expired invitation retained its short code")
 	}
 }
@@ -150,7 +146,7 @@ func TestQuotaConcurrentConnectionsAndReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An established token can reconnect; doing so reclaims the pending invite.
+	// Reconnecting fills the online slot and leaves the pending invitation valid.
 	conn, _, err = websocket.DefaultDialer.Dial(token.ConnectionURL(), headers)
 	if err != nil {
 		t.Fatal(err)
@@ -162,8 +158,8 @@ func TestQuotaConcurrentConnectionsAndReconnect(t *testing.T) {
 	s.mu.Lock()
 	_, ok := s.tokens[newInvite["client_token"].(string)]
 	s.mu.Unlock()
-	if ok {
-		t.Fatal("pending token not reclaimed")
+	if !ok {
+		t.Fatal("reconnecting displaced the pending invitation")
 	}
 }
 
@@ -174,7 +170,7 @@ func TestQuotaConcurrentCreation(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := s.createClient("192.0.2.1"); err != nil {
+			if _, err := s.createClient("192.0.2.1"); err != nil && publicControlError(err).Code != protocol.ConnectionLimitReached {
 				t.Error(err)
 			}
 		}()

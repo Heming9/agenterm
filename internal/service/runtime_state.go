@@ -79,7 +79,6 @@ type runtimeState struct {
 	shortCodes      shortCodeStore // code -> connection token and redemption count
 	maxClientsPerIP int
 	clientOwners    map[string]*clientOwner // client secret -> issuing IP and lifecycle
-	nextClientOrder uint64
 	p2pRooms        map[string]*p2pRoom
 }
 
@@ -114,7 +113,7 @@ func (s *runtimeState) controlSecretLocked(value string) (string, bool) {
 		return "", false
 	}
 	secret, ok := s.tokens[token]
-	if !ok || !s.tokenUnexpiredLocked(secret) {
+	if !ok || !s.controlTokenUsableLocked(secret) {
 		return "", false
 	}
 	owner := s.clientOwners[secret]
@@ -128,21 +127,21 @@ func (s *runtimeState) controlSecretLocked(value string) (string, bool) {
 	return secret, true
 }
 
-func (s *runtimeState) validSecret(secret string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.validSecretLocked(secret)
-}
-
 func (s *runtimeState) tokenUnexpiredLocked(secret string) bool {
 	owner := s.clientOwners[secret]
-	return owner == nil || owner.expires.IsZero() || time.Now().Before(owner.expires) || s.hasClientLocked(secret)
+	return owner == nil || owner.expires.IsZero() || time.Now().Before(owner.expires)
+}
+
+// The control credential remains usable while there are online devices to manage.
+func (s *runtimeState) controlTokenUsableLocked(secret string) bool {
+	return s.tokenUnexpiredLocked(secret) || s.hasClientLocked(secret)
 }
 
 func (s *runtimeState) validSecretLocked(secret string) bool {
-	if !s.tokenUnexpiredLocked(secret) {
-		return false
-	}
+	return s.controlTokenUsableLocked(secret) && s.registeredSecretLocked(secret)
+}
+
+func (s *runtimeState) registeredSecretLocked(secret string) bool {
 	for _, candidate := range s.tokens {
 		if candidate == secret {
 			return true
@@ -155,6 +154,9 @@ func (s *runtimeState) validSecretLocked(secret string) bool {
 func (s *runtimeState) validClientRoute(secret, path string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.tokenUnexpiredLocked(secret) {
+		return false
+	}
 	for encoded, candidate := range s.tokens {
 		if candidate != secret {
 			continue
@@ -177,8 +179,8 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 	if s.stopping {
 		return nil, "", errorWithCode(protocol.RuntimeUnavailable, http.StatusText(http.StatusServiceUnavailable))
 	}
-	// A token may have been reclaimed since the initial authentication check.
-	if !s.validSecretLocked(secret) {
+	// Recheck the credential after the initial HTTP authentication.
+	if !s.tokenUnexpiredLocked(secret) || !s.registeredSecretLocked(secret) {
 		return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
 	}
 	var previous *client
@@ -217,7 +219,7 @@ func (s *runtimeState) reserveConnection(secret, resume string) (*client, string
 
 func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if status, err := s.authorize(r, r.Header.Get("Authorization") == "Bearer "+secret && s.validSecret(secret) && s.validClientRoute(secret, r.URL.Path)); err != nil {
+	if status, err := s.authorize(r, r.Header.Get("Authorization") == "Bearer "+secret && s.validClientRoute(secret, r.URL.Path)); err != nil {
 		writeControlError(w, authControlError(status, err))
 		return
 	}
@@ -268,7 +270,7 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	if !s.validSecretLocked(secret) || (previous != nil && previous.closing) {
+	if !s.tokenUnexpiredLocked(secret) || !s.registeredSecretLocked(secret) || (previous != nil && previous.closing) {
 		s.mu.Unlock()
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "registration cancelled"), time.Now().Add(time.Second))
 		_ = conn.Close()
@@ -301,11 +303,6 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	s.clients[id] = c
 	if owner := s.clientOwners[secret]; owner != nil {
 		owner.used = true
-		owner.expires = time.Time{}
-		if s.maxClientsPerIP > 0 {
-			online, _ := s.slotsForIP(owner.ip)
-			s.trimPending(owner.ip, s.maxClientsPerIP-online)
-		}
 	}
 	s.notifyClientWaitersLocked(secret)
 	c.log = logging.FromContext(r.Context()).With("client_id", id)
@@ -327,9 +324,6 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 
 			if s.clients[id] == c {
 				delete(s.clients, id)
-				if owner := s.clientOwners[secret]; owner != nil && !s.hasClientLocked(secret) {
-					owner.expires = time.Now().Add(tokenOfflineTTL)
-				}
 			}
 			s.mu.Unlock()
 			c.mu.Lock()

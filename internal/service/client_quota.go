@@ -13,13 +13,11 @@ type clientOwner struct {
 	temporaryOnly  bool
 	ip, token      string
 	controlKeyHash [32]byte
-	order          uint64
 	used           bool      // a successful client connection, not merely an invitation redemption
-	expires        time.Time // first-connection deadline, or expiry after the last device disconnects
+	expires        time.Time // fixed deadline for accepting device connections
 }
 
-// The caller holds s.mu. Admission counts reservations immediately, while
-// invitation eviction uses only connections that actually completed the handshake.
+// The caller holds s.mu. Occupied slots include handshakes in progress.
 func (s *runtimeState) slotsForIP(ip string) (online, occupied int) {
 	for secret, count := range s.connecting {
 		if owner := s.clientOwners[secret]; owner != nil && owner.ip == ip {
@@ -39,28 +37,14 @@ func (s *runtimeState) slotsForIP(ip string) (online, occupied int) {
 	return online, occupied
 }
 
-// Reclaim oldest credentials that have never connected, including redeemed
-// invitations. Connected and previously connected credentials are retained.
-func (s *runtimeState) trimPending(ip string, max int) {
-	for {
-		count := 0
-		var oldestSecret string
-		var oldest *clientOwner
-		for secret, owner := range s.clientOwners {
-			if owner.ip != ip || owner.used {
-				continue
-			}
+// Count outstanding invitations when issuing a new token. Existing invitations
+// retain their deadline even if another connection fills the available slots.
+func (s *runtimeState) pendingInvitationsLocked(ip string) int {
+	count := 0
+	for _, owner := range s.clientOwners {
+		if owner.ip == ip && !owner.used {
 			count++
-			if s.connecting[secret] > 0 {
-				continue
-			}
-			if oldest == nil || owner.order < oldest.order {
-				oldest, oldestSecret = owner, secret
-			}
 		}
-		if count <= max || oldest == nil {
-			return
-		}
-		s.deleteTokensLocked(map[string]bool{oldestSecret: true})
 	}
+	return count
 }

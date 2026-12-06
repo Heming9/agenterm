@@ -34,10 +34,9 @@ func (s *runtimeState) createClientMode(owner string, args createClientArgs) (ma
 			return nil, localizedError(protocol.InvalidClientIP, "client.ip.invalid")
 		}
 		online, occupied := s.slotsForIP(owner)
-		if occupied >= s.maxClientsPerIP {
+		if occupied >= s.maxClientsPerIP || online+s.pendingInvitationsLocked(owner) >= s.maxClientsPerIP {
 			return nil, connectionLimitError()
 		}
-		s.trimPending(owner, s.maxClientsPerIP-online-1)
 	}
 	// The public identifier is independently random and unique among live tokens.
 	var identifier, token string
@@ -78,8 +77,7 @@ func (s *runtimeState) createClientMode(owner string, args createClientArgs) (ma
 	if s.clientOwners == nil {
 		s.clientOwners = make(map[string]*clientOwner)
 	}
-	s.nextClientOrder++
-	s.clientOwners[secret] = &clientOwner{ip: owner, token: token, controlKeyHash: controlHash, order: s.nextClientOrder, expires: expires, temporaryOnly: temporaryOnly}
+	s.clientOwners[secret] = &clientOwner{ip: owner, token: token, controlKeyHash: controlHash, expires: expires, temporaryOnly: temporaryOnly}
 	deadline := expires.UTC().Format(time.RFC3339)
 	result := map[string]any{"client_token": token, "control_token": token + ":" + controlKey, "token_identifier": identifier, "multi_device": multiDevice, "expires_at": deadline, "token_initial_expires_at": deadline}
 	if code != "" {

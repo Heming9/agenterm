@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-const tokenOfflineTTL = 3 * time.Minute
-
 func (s *runtimeState) cleanupLoop(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -35,15 +33,9 @@ func (s *runtimeState) cleanupTokensLocked(now time.Time) {
 			expired[secret] = true
 		}
 	}
-	s.deleteTokensLocked(expired)
-}
-
-// The caller holds s.mu. Revoke credentials and all associated retained data.
-func (s *runtimeState) deleteTokensLocked(secrets map[string]bool) {
-	if len(secrets) == 0 {
-		return
+	if len(expired) > 0 {
+		s.revokeTokensLocked(expired)
 	}
-	s.revokeTokensLocked(secrets)
 }
 
 // Revoke before disconnecting clients to prevent a concurrent reconnect.

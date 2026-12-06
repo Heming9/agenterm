@@ -418,8 +418,8 @@ func TestInvitationFormats(t *testing.T) {
 func TestConnectionValidityStates(t *testing.T) {
 	deadline := "2026-11-10T13:18:11Z"
 	for _, tc := range []struct{ state, expiry, want string }{
-		{"initial", deadline, "首次连接前，连接令牌和一键命令有效至 2026-11-10 21:18:11（北京时间）"},
-		{"offline", deadline, "设备已断开，连接令牌和一键命令有效至 2026-11-10 21:18:11（北京时间）"},
+		{"initial", deadline, "连接令牌和一键命令有效至 2026-11-10 21:18:11（北京时间）"},
+		{"offline", deadline, "设备已断开，可用同一连接令牌或一键命令重连，有效至 2026-11-10 21:18:11（北京时间）"},
 		{"", "", "暂时无法获取到期时间"},
 	} {
 		got := connectionValidity(installerInvitation{TokenState: tc.state, TokenExpiresAt: tc.expiry})
@@ -434,6 +434,11 @@ func TestShortLinkShowsCurrentTokenLifetime(t *testing.T) {
 	issued := h.call(t, "admin-test", "create_client", map[string]any{"timeout_seconds": 3600}, false).(map[string]any)
 	token := deviceTokenFromControl(issued["control_token"].(string))
 	code := displayShortCode(t, issued["display_text"].(string))
+	expires, err := time.Parse(time.RFC3339, issued["expires_at"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadlineText := expires.In(time.FixedZone("北京时间", 8*60*60)).Format("2006-01-02 15:04:05") + "（北京时间）"
 	read := func() string {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/c/"+code, nil)
@@ -444,7 +449,7 @@ func TestShortLinkShowsCurrentTokenLifetime(t *testing.T) {
 		}
 		return html.UnescapeString(w.Body.String())
 	}
-	if page := read(); !strings.Contains(page, "首次连接前") {
+	if page := read(); !strings.Contains(page, "连接令牌和一键命令有效至 "+deadlineText) {
 		t.Fatal("initial deadline missing")
 	}
 	conn, _ := h.connect(t, token, "validity")
@@ -467,8 +472,8 @@ func TestShortLinkShowsCurrentTokenLifetime(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if page := read(); !strings.Contains(page, "设备已断开") || !strings.Contains(page, "（北京时间）") {
-		t.Fatal("offline deadline missing")
+	if page := read(); !strings.Contains(page, "重连，有效至 "+deadlineText) {
+		t.Fatal("offline deadline differs from the original deadline")
 	}
 }
 

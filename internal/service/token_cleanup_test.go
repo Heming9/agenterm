@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,79 +27,42 @@ func TestUnusedTokenCleanupWithAndWithoutQuota(t *testing.T) {
 	}
 }
 
-func TestMultiDeviceTokenOfflineExpiryAndReconnect(t *testing.T) {
+func TestTokenKeepsOriginalDeadlineAcrossReconnect(t *testing.T) {
 	h := newMultiHarness(t, 0)
-	token := h.create(t, true)
+	issued := h.call(t, "admin-test", "create_client", map[string]any{
+		"timeout_seconds": 86400,
+	}, false).(map[string]any)
+	token := deviceTokenFromControl(issued["control_token"].(string))
 	decoded, _ := protocol.Decode(token)
-	first, _ := h.connect(t, token, "first")
-	second, _ := h.connect(t, token, "second")
-	go serveTestDevice(first, "first", nil, nil)
-	go serveTestDevice(second, "second", nil, nil)
-	waitForClients := func(want int) time.Time {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			h.s.mu.Lock()
-			count := len(h.s.clients)
-			expires := h.s.clientOwners[decoded.Secret].expires
-			h.s.mu.Unlock()
-			if count == want {
-				return expires
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("online clients=%d, want %d", count, want)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
+	h.s.mu.Lock()
+	deadline := h.s.clientOwners[decoded.Secret].expires
+	h.s.mu.Unlock()
+
+	first, id := h.connect(t, token, "first")
+	h.s.mu.Lock()
+	disconnected := h.s.clients[id].done
+	h.s.mu.Unlock()
 	first.Close()
-	if expires := waitForClients(1); !expires.IsZero() {
-		t.Fatal("expiry started while another device was still online")
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not disconnect")
 	}
+
 	h.s.mu.Lock()
-	// Even after invitation expiration, online tokens and their mode survive.
-	h.s.cleanupTokensLocked(time.Now().Add(48 * time.Hour))
-	_, retained := h.s.tokens[token]
-	multi := h.s.multiDevice[decoded.Secret]
+	// Simulate periodic cleanup well past the old offline timeout.
+	h.s.cleanupTokensLocked(time.Now().Add(time.Hour))
+	owner := h.s.clientOwners[decoded.Secret]
 	h.s.mu.Unlock()
-	if !retained || !multi {
-		t.Fatal("online multi-device token reclaimed")
+	if owner == nil || !owner.expires.Equal(deadline) {
+		t.Fatal("disconnect changed the invitation deadline")
 	}
-	disconnectedBefore := time.Now()
-	second.Close()
-	expires := waitForClients(0)
-	disconnectedAfter := time.Now()
-	if expires.Before(disconnectedBefore.Add(3*time.Minute)) || expires.After(disconnectedAfter.Add(3*time.Minute)) {
-		t.Fatalf("offline token must expire 3 minutes after disconnection: %s", expires)
-	}
+
+	h.connect(t, token, "reconnected")
 	h.s.mu.Lock()
-	h.s.cleanupTokensLocked(expires.Add(-time.Nanosecond))
-	_, retained = h.s.tokens[token]
-	h.s.mu.Unlock()
-	if !retained {
-		t.Fatal("offline token reclaimed before its deadline")
-	}
-	reconnected, _ := h.connect(t, token, "reconnected")
-	go serveTestDevice(reconnected, "reconnected", nil, nil)
-	if expires := waitForClients(1); !expires.IsZero() {
-		t.Fatal("reconnect did not clear offline expiry")
-	}
-	reconnected.Close()
-	expires = waitForClients(0)
-	h.s.mu.Lock()
-	h.s.cleanupTokensLocked(expires)
-	_, retained = h.s.tokens[token]
-	h.s.mu.Unlock()
-	if retained {
-		t.Fatal("offline token retained after its deadline")
-	}
-	if conn, response, err := h.dial(token, "expired"); err == nil {
-		conn.Close()
-		t.Fatal("expired token reconnected")
-	} else if response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized after expiry: response=%v err=%v", response, err)
-	} else {
-		response.Body.Close()
+	defer h.s.mu.Unlock()
+	if got := h.s.clientOwners[decoded.Secret].expires; !got.Equal(deadline) {
+		t.Fatalf("reconnect changed deadline from %v to %v", deadline, got)
 	}
 }
 
@@ -172,37 +137,52 @@ func TestOfflineExpiryRejectedBeforeCleanup(t *testing.T) {
 	response.Body.Close()
 }
 
-func TestShortCodeFollowsOnlineAndOfflineToken(t *testing.T) {
+func TestExpiredTokenPreservesOnlineControl(t *testing.T) {
 	h := newMultiHarness(t, 0)
-	issued := h.call(t, "admin-test", "create_client", map[string]any{}, false).(map[string]any)
-	token := deviceTokenFromControl(issued["control_token"].(string))
-	code := displayShortCode(t, issued["display_text"].(string))
+	token := h.create(t, true)
 	decoded, _ := protocol.Decode(token)
-	conn, _ := h.connect(t, token, "short-code-test")
+	conn, id := h.connect(t, token, "online before expiry")
+	go serveTestDevice(conn, "online", nil, nil)
+
 	h.s.mu.Lock()
-	h.s.cleanupTokensLocked(time.Now().Add(48 * time.Hour))
-	_, ok := h.s.shortCodes[code]
-	initialExpiry := h.s.clientOwners[decoded.Secret].expires
+	disconnected := h.s.clients[id].done
+	expires := time.Now().Add(-time.Second)
+	h.s.clientOwners[decoded.Secret].expires = expires
+	h.s.cleanupTokensLocked(expires)
 	h.s.mu.Unlock()
-	if !ok || !initialExpiry.IsZero() {
-		t.Fatal("online short code did not follow token")
+
+	additional, response, err := h.dial(token, "new after expiry")
+	if additional != nil {
+		additional.Close()
 	}
+	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected new connection to be rejected: response=%v err=%v", response, err)
+	}
+	response.Body.Close()
+	invitation := httptest.NewRecorder()
+	h.s.installWrapper(installerTestTag).ServeHTTP(invitation, httptest.NewRequest(http.MethodGet, "/c/"+decoded.Secret, nil))
+	if invitation.Code != http.StatusUnauthorized {
+		t.Fatalf("expired invitation is still available: %d", invitation.Code)
+	}
+	list := h.call(t, token, "list_client", map[string]any{}, false).(map[string]any)["clients"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["client_id"] != id {
+		t.Fatalf("expected original device to stay online: %v", list)
+	}
+	result := h.call(t, token, "execute_command", map[string]any{"client_id": id, "command": "check"}, false).(map[string]any)
+	if !strings.HasPrefix(result["output"].(string), "online:check") {
+		t.Fatalf("unexpected command result: %v", result)
+	}
+
 	conn.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		h.s.mu.Lock()
-		ownerExpiry := h.s.clientOwners[decoded.Secret].expires
-		_, ok = h.s.shortCodes[code]
-		h.s.mu.Unlock()
-		if !ownerExpiry.IsZero() {
-			if !ok {
-				t.Fatal("offline short code expiry differs from token")
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("disconnect not processed")
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not disconnect")
+	}
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	h.s.cleanupTokensLocked(time.Now())
+	if s := h.s.tokens[token]; s != "" {
+		t.Fatal("expired token was retained after the last device disconnected")
 	}
 }

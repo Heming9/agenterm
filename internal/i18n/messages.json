@@ -660,8 +660,8 @@
     "zh-CN": "创建 Agenterm 远程连接令牌和邀请。每个可选参数都使用默认值，除非用户明确要求其他值。不要根据任务自行推断或选择非默认设置。用户未指定任何设置时，使用空对象调用。完整展示 display_text，只将其中的自然语言翻译成用户使用的语言。不得改写、摘要、增删或重排内容。保留所有段落和代码块，逐字复制命令、URL、设备令牌和短码。每个原始 URL 都必须作为可见文本显示，不得替换为 Markdown 链接标题。已知用户时区时，按该时区显示过期时间（expires_at），否则用 UTC，并标注时区。私密保管 control_token 并跨轮复用，等待超时后也要保留。展示邀请后调用 list_client 等待设备。"
   },
   "mcp.invitation.timeout.seconds": {
-    "en": "Invitation lifetime in seconds, as a positive integer. Default 900 (15 minutes). Expiry prevents invitation redemption; it does not disconnect devices that have already connected.",
-    "zh-CN": "邀请有效期，单位秒，必须为正整数。默认 900（15 分钟）。过期后不能兑换邀请，已连接的设备不会因此断开。"
+    "en": "Time from invitation creation to the deadline for connecting or reconnecting, in seconds. Positive integer. Default 900 (15 minutes). Online devices stay connected after expiry.",
+    "zh-CN": "从创建邀请起可连接或重连的时长，单位秒，必须为正整数。默认 900（15 分钟）。到期时仍在线的设备可以继续使用。"
   },
   "mcp.target.client.connection.token.required.when.authenticated.with": {
     "en": "Control credential in token:key format, required with management access (including stdio and no-password mode). Scoped control bearer access implicitly selects its own token.",

@@ -281,7 +281,14 @@ func TestMultiDeviceTokenReuseAndQuota(t *testing.T) {
 	if _, err := h.s.createClient("192.0.2.2"); err != nil {
 		t.Fatal(err)
 	}
-	h.connect(t, token, "reconnected after expiration")
+	conn, resp, err := h.dial(token, "reconnect after expiration")
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected expired token to be rejected: %v, %v", resp, err)
+	}
+	resp.Body.Close()
 }
 
 func TestMCPToolDiscoveryReplacesWaitTool(t *testing.T) {
