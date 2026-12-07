@@ -43,14 +43,19 @@ func (s *runtimeState) waitForClients(ctx context.Context, secret string, wait t
 		s.mu.Lock()
 		now := time.Now()
 		clients := s.listClientsLocked(secret)
+		wakeAt := deadline
 		// Observe expiry even before the periodic token cleanup runs.
 		if owner := s.clientOwners[secret]; len(clients) == 0 && owner != nil && !owner.expires.IsZero() {
-			if !now.Before(owner.expires) {
+			expires := owner.expires
+			if resume := s.resumeDeadlineLocked(secret); resume.After(expires) {
+				expires = resume
+			}
+			if !now.Before(expires) {
 				s.cleanupTokensLocked(now)
 				s.mu.Unlock()
 				return nil, localizedError(protocol.InvitationExpired, "client.token.expired")
-			} else if owner.expires.Before(deadline) {
-				deadline = owner.expires
+			} else if expires.Before(wakeAt) {
+				wakeAt = expires
 			}
 		}
 		if !s.validSecretLocked(secret) {
@@ -74,7 +79,7 @@ func (s *runtimeState) waitForClients(ctx context.Context, secret string, wait t
 		}
 		changed := state.changed
 		s.mu.Unlock()
-		timer := time.NewTimer(time.Until(deadline))
+		timer := time.NewTimer(time.Until(wakeAt))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

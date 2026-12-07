@@ -140,34 +140,66 @@ func TestFailedTakeoverKeepsCurrentDevice(t *testing.T) {
 	defer second.Close()
 }
 
-func TestTakeoverHandshakeExpiresWithoutDisplacingCurrentDevice(t *testing.T) {
+func TestTakeoverHandshakeSurvivesInvitationExpiry(t *testing.T) {
 	h := newMultiHarness(t, 1)
-	token, err := protocol.Decode(h.create(t, false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	headers := http.Header{"Authorization": {"Bearer " + token.Secret}, version.Header: {version.Protocol}}
-	first, resp, err := websocket.DefaultDialer.Dial(token.ConnectionURL(), headers)
+	encoded := h.create(t, false)
+	token, _ := protocol.Decode(encoded)
+	first, response, err := dialWithResume(token, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Close()
-	online, err := h.s.waitForClients(t.Context(), token.Secret, time.Second)
-	if err != nil || len(online) != 1 {
-		t.Fatalf("initial device did not register: %v, %v", online, err)
-	}
-	peer, finished := holdHandshake(t, h.s, token, resp.Header.Get(protocol.ResumeCredentialHeader))
+	original := connectedDevice(t, h.s, token.Secret)
+	peer, finished := holdHandshake(t, h.s, token, response.Header.Get(protocol.ResumeCredentialHeader))
 	h.s.mu.Lock()
 	h.s.clientOwners[token.Secret].expires = time.Now().Add(-time.Second)
 	h.s.mu.Unlock()
 
 	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.Copy(io.Discard, peer); err != nil {
-		t.Fatal(err)
+	upgraded, err := http.ReadResponse(bufio.NewReader(peer), nil)
+	if err != nil || upgraded.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("reading handshake: %v, %v", upgraded, err)
 	}
 	<-finished
-	if got := h.s.listClients(token.Secret); len(got) != 1 || got[0].ID != online[0].ID {
-		t.Fatalf("expired takeover displaced the online device: %v", got)
+	if got := connectedDevice(t, h.s, token.Secret); got == original {
+		t.Fatal("resume handshake did not replace the old connection")
+	}
+}
+
+func TestResumeHandshakeRejectsExpiryOrControllerClose(t *testing.T) {
+	for _, reason := range []string{"expiry", "close"} {
+		t.Run(reason, func(t *testing.T) {
+			h := newMultiHarness(t, 1)
+			encoded := h.create(t, false)
+			token, _ := protocol.Decode(encoded)
+			first, response, err := dialWithResume(token, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			original := connectedDevice(t, h.s, token.Secret)
+			if reason == "expiry" {
+				dropDevice(t, first, original)
+			}
+			resume := response.Header.Get(protocol.ResumeCredentialHeader)
+			peer, finished := holdHandshake(t, h.s, token, resume)
+			if reason == "expiry" {
+				h.s.mu.Lock()
+				original.resume.expires = time.Now().Add(-time.Second)
+				h.s.mu.Unlock()
+			} else {
+				h.call(t, encoded, "close_client", map[string]any{"client_ids": []string{original.info.ID}}, false)
+			}
+			peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.Copy(io.Discard, peer); err != nil {
+				t.Fatal(err)
+			}
+			<-finished
+			if got := h.s.listClients(token.Secret); len(got) != 0 {
+				t.Fatalf("cancelled reconnect registered: %v", got)
+			}
+			assertResumeRejected(t, token, resume)
+		})
 	}
 }
 

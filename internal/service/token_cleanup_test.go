@@ -181,8 +181,13 @@ func TestExpiredTokenPreservesOnlineControl(t *testing.T) {
 	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	h.s.cleanupTokensLocked(time.Now())
-	if s := h.s.tokens[token]; s != "" {
-		t.Fatal("expired token was retained after the last device disconnected")
+	now := time.Now()
+	h.s.cleanupTokensLocked(now)
+	if h.s.tokens[token] == "" {
+		t.Fatal("cleanup removed an invitation with an active reconnect window")
+	}
+	h.s.cleanupTokensLocked(now.Add(10 * time.Minute))
+	if h.s.tokens[token] != "" || len(h.s.resumeCredentials[decoded.Secret]) != 0 {
+		t.Fatal("cleanup retained the invitation or credentials past the reconnect window")
 	}
 }

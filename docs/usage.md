@@ -50,7 +50,7 @@ For self-hosting, use the MCP address printed at startup and configure your agen
 
 Short links and codes are available for single-device invitations when the server administrator enables short codes. To connect multiple computers, ask the agent for a multi-device invitation, share the connection command, and identify the target device before each operation.
 
-The lifetime starts when the invitation is created. A device can reconnect with the same connection token until the deadline. After expiry, the server rejects new connections and reconnections. Devices that are already online stay connected.
+The invitation lifetime starts when it is created. Devices that are online stay connected after the invitation expires. Once the server detects a disconnect, the running client can reconnect for 10 minutes with its own resume credential, even after invitation expiry. When the controller explicitly disconnects a device, its resume credential is revoked immediately.
 
 While a single device is connected, its short link, code, and connection token cannot start another connection. The tenth successful short-code redemption retires the link and code. Opening the invitation page does not count toward that limit.
 
@@ -88,7 +88,7 @@ If the client shows “Waiting for a connection slot,” the IP address that iss
 
 ### Network interruptions
 
-The client automatically attempts to reconnect without replaying commands. With resume credentials, a single-device CLI process can replace its own stale connection after an interruption. Keep the client open and ask the agent to check the device and task state after reconnecting. Connecting a device does not wake an agent conversation that has already ended.
+The client automatically attempts to reconnect without replaying commands. A CLI process can use its resume credential to replace its own stale connection after an interruption. Keep the client open and ask the agent to check the device and task state after reconnecting. Connecting a device does not wake an agent conversation that has already ended.
 
 ### Can I control a remote desktop?
 

@@ -14,7 +14,7 @@ type clientOwner struct {
 	ip, token      string
 	controlKeyHash [32]byte
 	used           bool      // a successful client connection, not merely an invitation redemption
-	expires        time.Time // fixed deadline for accepting device connections
+	expires        time.Time // fixed deadline for accepting new devices
 }
 
 // The caller holds s.mu. Occupied slots include handshakes in progress.
@@ -29,8 +29,8 @@ func (s *runtimeState) slotsForIP(ip string) (online, occupied int) {
 			continue
 		}
 		online++
-		// A single-device takeover shares the slot already counted above.
-		if s.multiDevice[c.secret] || s.connecting[c.secret] == 0 {
+		// A takeover shares the slot already counted above.
+		if c.resume == nil || !c.resume.connecting {
 			occupied++
 		}
 	}

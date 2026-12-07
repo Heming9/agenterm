@@ -27,9 +27,16 @@ func (s *runtimeState) cleanupTokensLocked(now time.Time) {
 	for _, c := range s.clients {
 		online[c.secret] = true
 	}
+	for secret, credentials := range s.resumeCredentials {
+		for _, resume := range credentials {
+			if !resume.usable(now) {
+				s.removeResumeCredentialLocked(secret, resume)
+			}
+		}
+	}
 	expired := make(map[string]bool)
 	for secret, owner := range s.clientOwners {
-		if !online[secret] && !owner.expires.IsZero() && !now.Before(owner.expires) {
+		if !online[secret] && !owner.expires.IsZero() && !now.Before(owner.expires) && len(s.resumeCredentials[secret]) == 0 {
 			expired[secret] = true
 		}
 	}
@@ -53,6 +60,7 @@ func (s *runtimeState) revokeTokensLocked(secrets map[string]bool) {
 	for secret := range secrets {
 		delete(s.clientOwners, secret)
 		delete(s.multiDevice, secret)
+		delete(s.resumeCredentials, secret)
 		s.notifyClientWaitersLocked(secret)
 	}
 }

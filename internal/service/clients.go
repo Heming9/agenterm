@@ -54,6 +54,7 @@ func (s *runtimeState) closeClients(ctx context.Context, secret string, ids []st
 		}
 	}
 	for _, c := range selected {
+		s.removeResumeCredentialLocked(secret, c.resume)
 		c.closing = true
 		c.mu.Lock()
 		c.closed = true

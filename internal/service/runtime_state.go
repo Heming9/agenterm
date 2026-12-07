@@ -24,18 +24,18 @@ import (
 )
 
 type client struct {
-	log        *slog.Logger
-	info       clientInfo
-	secret     string
-	resumeHash [sha256.Size]byte
-	conn       *websocket.Conn
-	write      sync.Mutex
-	mu         sync.Mutex
-	pending    map[string]chan protocol.Message
-	closed     bool
-	closing    bool // guarded by runtimeState.mu; prevents new routing during close
-	done       chan struct{}
-	latencyMS  int64 // Latest heartbeat RTT; guarded by mu. Zero means unmeasured.
+	log       *slog.Logger
+	info      clientInfo
+	secret    string
+	resume    *resumeCredential
+	conn      *websocket.Conn
+	write     sync.Mutex
+	mu        sync.Mutex
+	pending   map[string]chan protocol.Message
+	closed    bool
+	closing   bool // guarded by runtimeState.mu; prevents new routing during close
+	done      chan struct{}
+	latencyMS int64 // Latest heartbeat RTT; guarded by mu. Zero means unmeasured.
 }
 
 func (c *client) logger() *slog.Logger {
@@ -80,6 +80,9 @@ type runtimeState struct {
 	maxClientsPerIP int
 	clientOwners    map[string]*clientOwner // client secret -> issuing IP and lifecycle
 	p2pRooms        map[string]*p2pRoom
+
+	// Device resume credentials are scoped to the invitation that issued them.
+	resumeCredentials map[string]map[[sha256.Size]byte]*resumeCredential
 }
 
 func random() string {
@@ -132,9 +135,9 @@ func (s *runtimeState) tokenUnexpiredLocked(secret string) bool {
 	return owner == nil || owner.expires.IsZero() || time.Now().Before(owner.expires)
 }
 
-// The control credential remains usable while there are online devices to manage.
+// Control remains available for online devices and devices that can still reconnect.
 func (s *runtimeState) controlTokenUsableLocked(secret string) bool {
-	return s.tokenUnexpiredLocked(secret) || s.hasClientLocked(secret)
+	return s.tokenUnexpiredLocked(secret) || s.hasClientLocked(secret) || time.Now().Before(s.resumeDeadlineLocked(secret))
 }
 
 func (s *runtimeState) validSecretLocked(secret string) bool {
@@ -151,10 +154,14 @@ func (s *runtimeState) registeredSecretLocked(secret string) bool {
 }
 
 // validClientRoute binds the displayed public identifier to the authenticated token.
-func (s *runtimeState) validClientRoute(secret, path string) bool {
+func (s *runtimeState) validClientRoute(secret, path, resume string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.tokenUnexpiredLocked(secret) {
+	if resume == "" {
+		if !s.tokenUnexpiredLocked(secret) {
+			return false
+		}
+	} else if !s.resumeCredentials[secret][sha256.Sum256([]byte(resume))].usable(time.Now()) {
 		return false
 	}
 	for encoded, candidate := range s.tokens {
@@ -173,53 +180,62 @@ func (s *runtimeState) validClientRoute(secret, path string) bool {
 	return false
 }
 
-func (s *runtimeState) reserveConnection(secret, resume string) (*client, string, *controlError) {
+func (s *runtimeState) reserveConnection(secret, rawResume string) (string, *resumeCredential, *controlError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {
-		return nil, "", errorWithCode(protocol.RuntimeUnavailable, http.StatusText(http.StatusServiceUnavailable))
+		return "", nil, errorWithCode(protocol.RuntimeUnavailable, http.StatusText(http.StatusServiceUnavailable))
 	}
-	// Recheck the credential after the initial HTTP authentication.
-	if !s.tokenUnexpiredLocked(secret) || !s.registeredSecretLocked(secret) {
-		return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
+	unauthorized := errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
+	var resume *resumeCredential
+	if rawResume == "" {
+		if !s.tokenUnexpiredLocked(secret) {
+			return "", nil, unauthorized
+		}
+	} else {
+		resume = s.resumeCredentials[secret][sha256.Sum256([]byte(rawResume))]
+		if !resume.usable(time.Now()) || resume.connecting {
+			return "", nil, unauthorized
+		}
+	}
+	if !s.registeredSecretLocked(secret) {
+		return "", nil, unauthorized
 	}
 	var previous *client
-	if s.multiDevice[secret] {
-		resume = ""
-	} else {
+	if resume != nil {
+		previous = resume.client
+	}
+	if !s.multiDevice[secret] {
 		if s.connecting[secret] > 0 {
-			return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
+			return "", nil, unauthorized
 		}
 		for _, existing := range s.clients {
-			if existing.secret == secret {
-				previous = existing
-				break
+			if existing.secret == secret && existing != previous {
+				return "", nil, unauthorized
 			}
-		}
-		if previous != nil {
-			hash := sha256.Sum256([]byte(resume))
-			if previous.closing || resume == "" || subtle.ConstantTimeCompare(hash[:], previous.resumeHash[:]) != 1 {
-				return nil, "", errorWithCode(protocol.Unauthorized, serverText("unauthorized"))
-			}
-		} else {
-			resume = randomBytes(32)
 		}
 	}
 	if owner := s.clientOwners[secret]; previous == nil && owner != nil && s.maxClientsPerIP > 0 {
 		if _, occupied := s.slotsForIP(owner.ip); occupied >= s.maxClientsPerIP {
-			return nil, "", connectionLimitError()
+			return "", nil, connectionLimitError()
 		}
 	}
 	if s.connecting == nil {
 		s.connecting = make(map[string]int)
 	}
 	s.connecting[secret]++
-	return previous, resume, nil
+	if resume != nil {
+		resume.connecting = true
+	} else {
+		rawResume = randomBytes(32)
+	}
+	return rawResume, resume, nil
 }
 
 func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if status, err := s.authorize(r, r.Header.Get("Authorization") == "Bearer "+secret && s.validClientRoute(secret, r.URL.Path)); err != nil {
+	rawResume := r.Header.Get(protocol.ResumeCredentialHeader)
+	if status, err := s.authorize(r, r.Header.Get("Authorization") == "Bearer "+secret && s.validClientRoute(secret, r.URL.Path, rawResume)); err != nil {
 		writeControlError(w, authControlError(status, err))
 		return
 	}
@@ -237,14 +253,12 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	previous, resume, rejection := s.reserveConnection(secret, r.Header.Get(protocol.ResumeCredentialHeader))
+	rawResume, resume, rejection := s.reserveConnection(secret, rawResume)
 	if rejection != nil {
 		writeControlError(w, rejection)
 		return
 	}
-	if resume != "" {
-		w.Header().Set(protocol.ResumeCredentialHeader, resume)
-	}
+	w.Header().Set(protocol.ResumeCredentialHeader, rawResume)
 	w.Header().Set(protocol.HeartbeatHeader, "1")
 	w.Header().Set(protocol.ClientAPIHeader, terminal.APIVersion)
 	upgrader := websocket.Upgrader{
@@ -260,6 +274,9 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	if s.connecting[secret] == 0 {
 		delete(s.connecting, secret)
 	}
+	if resume != nil {
+		resume.connecting = false
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return
@@ -270,13 +287,23 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	if !s.tokenUnexpiredLocked(secret) || !s.registeredSecretLocked(secret) || (previous != nil && previous.closing) {
+	valid := s.tokenUnexpiredLocked(secret)
+	if resume != nil {
+		valid = s.resumeCredentials[secret][resume.hash] == resume && resume.usable(time.Now())
+	}
+	if !valid || !s.registeredSecretLocked(secret) {
 		s.mu.Unlock()
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "registration cancelled"), time.Now().Add(time.Second))
 		_ = conn.Close()
 		return
 	}
-	if previous != nil && s.clients[previous.info.ID] == previous {
+	var previous *client
+	if resume == nil {
+		resume = s.newResumeCredentialLocked(secret, rawResume)
+	} else {
+		previous = resume.client
+	}
+	if previous != nil {
 		previous.closing = true
 		previous.mu.Lock()
 		previous.closed = true
@@ -285,7 +312,7 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 		delete(s.clients, previous.info.ID)
 	}
 	id := s.newClientIDLocked()
-	c := &client{conn: conn, secret: secret, resumeHash: sha256.Sum256([]byte(resume)), done: make(chan struct{}), pending: make(map[string]chan protocol.Message), info: clientInfo{
+	c := &client{conn: conn, secret: secret, resume: resume, done: make(chan struct{}), pending: make(map[string]chan protocol.Message), info: clientInfo{
 		ID: id, ConnectedAt: time.Now().UTC(),
 		Environment: clientEnvironment{
 			Hostname: metadataHeader(r, protocol.HostnameHeader), Platform: metadataHeader(r, protocol.PlatformHeader),
@@ -301,6 +328,8 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 		s.clients = make(map[string]*client)
 	}
 	s.clients[id] = c
+	resume.client = c
+	resume.expires = time.Time{}
 	if owner := s.clientOwners[secret]; owner != nil {
 		owner.used = true
 	}
@@ -324,6 +353,10 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 
 			if s.clients[id] == c {
 				delete(s.clients, id)
+				if !c.closing {
+					resume.client = nil
+					resume.expires = time.Now().Add(resumeTimeout)
+				}
 			}
 			s.mu.Unlock()
 			c.mu.Lock()
