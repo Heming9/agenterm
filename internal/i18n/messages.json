@@ -263,6 +263,22 @@
     "en": "Esc back",
     "zh-CN": "Esc 返回"
   },
+  "connection.invitation_check.status": {
+    "en": "Checking invitation… %ds",
+    "zh-CN": "正在验证邀请… %d 秒"
+  },
+  "connection.invitation_check.cancel": {
+    "en": "Esc / Ctrl+C cancel",
+    "zh-CN": "Esc / Ctrl+C 取消"
+  },
+  "connection.invitation_check.failed": {
+    "en": "Could not check the invitation.",
+    "zh-CN": "无法验证邀请。"
+  },
+  "connection.invitation_check.stopping": {
+    "en": "The previous invitation request is still finishing. Try again shortly.",
+    "zh-CN": "上一次邀请请求还在结束，请稍后重试。"
+  },
   "connection.mode.flag": {
     "en": "connection mode: temporary or persistent",
     "zh-CN": "连接模式：temporary（临时）或 persistent（持久）"

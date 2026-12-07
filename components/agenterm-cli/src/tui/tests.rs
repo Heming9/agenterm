@@ -322,6 +322,99 @@ fn mode_cancel_and_ctrl_c_match_go() {
 }
 
 #[test]
+fn slow_invitation_check_shows_progress_and_can_be_cancelled() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    for cancel in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("http://{}/c/ABC123", listener.local_addr().unwrap());
+        let (request_tx, request_rx) = mpsc::channel();
+        let (response_tx, response_rx) = mpsc::channel();
+        let (close_tx, close_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut header = String::new();
+            loop {
+                header.clear();
+                if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                    break;
+                }
+            }
+            request_tx.send(request).unwrap();
+            response_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\n{}: {}\r\nContent-Length: 0\r\n\r\n",
+                protocol::CONNECTION_MODE_HEADER,
+                protocol::TEMPORARY_CONNECTION_MODE
+            )
+            .unwrap();
+            let _ = close_rx.recv_timeout(Duration::from_secs(8));
+        });
+
+        let mut app = app();
+        app.input.set(link.clone());
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.state, State::CheckingInvitation);
+        assert_eq!(
+            request_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "HEAD /c/ABC123 HTTP/1.1\r\n"
+        );
+        app.invitation_check.as_mut().unwrap().started -= Duration::from_secs(2);
+        app.refresh();
+        let rendered = screen(&app).join("\n");
+        assert!(rendered.contains(&tr("connection.invitation_check.status").replace("%d", "2")));
+        assert!(rendered.contains(tr("connection.invitation_check.cancel")));
+        assert!(rendered.contains(&link));
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.state, State::CheckingInvitation);
+        assert!(app.worker.is_none());
+
+        if cancel {
+            app.key(key(KeyCode::Esc));
+            assert_eq!(app.state, State::Disconnected);
+            let pending = app.invitation_check.as_ref().unwrap().thread.thread().id();
+            app.key(key(KeyCode::Enter));
+            assert_eq!(app.state, State::Disconnected);
+            assert_eq!(
+                app.invitation_check.as_ref().unwrap().thread.thread().id(),
+                pending
+            );
+            assert_eq!(app.message, tr("connection.invitation_check.stopping"));
+        }
+        response_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.invitation_check.is_some() {
+            app.drain();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        close_tx.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(app.state, State::Disconnected);
+        assert!(app.worker.is_none());
+        assert_eq!(app.input.value, link);
+        if cancel {
+            app.drain();
+            assert_eq!(app.menu, Menu::Input);
+        } else {
+            assert_eq!(app.menu, Menu::Mode(0));
+            assert_eq!(app.allowed_mode, Some(ConnectionMode::Temporary));
+        }
+    }
+}
+
+#[test]
 fn malformed_input_stays_editable_and_tiny_screens_do_not_panic() {
     let mut app = app();
     app.input.set("invalid".into());
@@ -525,6 +618,104 @@ fn grapheme_input_editing_and_paste_do_not_split_emoji() {
     assert!(!input.value.contains(['\x1b', '\n', '\r']));
     assert_eq!(Metrics { legacy: false }.width("👩‍💻界"), 4);
     assert_eq!(Metrics { legacy: true }.width("👩‍💻界"), 7);
+}
+
+#[test]
+fn windows_paste_shortcuts_insert_text_at_the_cursor_without_submitting() {
+    for shortcut in [
+        KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+        KeyEvent::new(
+            KeyCode::Char('V'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        KeyEvent::new(KeyCode::Insert, KeyModifiers::SHIFT),
+    ] {
+        let mut app = app();
+        app.input.set("AB".into());
+        app.input.key(key(KeyCode::Left));
+        assert!(app.paste_shortcut(shortcut, || Some("界\r\n".into())));
+        finish_paste(&mut app);
+        assert_eq!(app.input.value, "A界B");
+        assert_eq!(app.input.cursor, "A界".len());
+        assert_eq!(app.state, State::Disconnected);
+        assert_eq!(app.menu, Menu::Input);
+
+        app.menu = Menu::Mode(0);
+        assert!(!app.paste_shortcut(shortcut, || panic!("read clipboard during authorization")));
+        app.menu = Menu::Input;
+        app.state = State::Connected;
+        assert!(!app.paste_shortcut(shortcut, || panic!("read clipboard while connected")));
+    }
+}
+
+fn finish_paste(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.pending_paste.is_some() {
+        app.drain();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn delayed_clipboard_read_does_not_overwrite_new_input() {
+    let mut app = app();
+    let shortcut = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+    let (release, waiting) = mpsc::channel();
+    assert!(app.paste_shortcut(shortcut, move || {
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        Some("old paste".into())
+    }));
+    app.key(key(KeyCode::Enter));
+    assert!(app.message.is_empty());
+    app.key(key(KeyCode::Char('x')));
+    release.send(()).unwrap();
+    finish_paste(&mut app);
+    assert_eq!(app.input.value, "x");
+}
+
+#[test]
+fn dedicated_copy_shortcuts_without_selection_leave_the_form_open() {
+    let mut app = app();
+    app.input.set("token".into());
+    for shortcut in [
+        KeyEvent::new(
+            KeyCode::Char('C'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL),
+    ] {
+        app.key(shortcut);
+        assert_eq!(app.input.value, "token");
+        assert!(!app.exiting);
+    }
+    app.key(ctrl_c());
+    assert!(app.input.value.is_empty());
+    app.key(ctrl_c());
+    assert!(app.exiting);
+}
+
+#[test]
+fn selected_connection_input_is_available_to_copy_and_replaced_on_paste() {
+    let mut app = app();
+    app.input.set("old token".into());
+    #[cfg(windows)]
+    app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    #[cfg(not(windows))]
+    app.input.select_all();
+    assert_eq!(app.input.selected_text(), Some("old token"));
+    app.paste("new token\r\n");
+    assert_eq!(app.input.value, "new token");
+    assert_eq!(app.input.selected_text(), None);
+
+    app.input.select_all();
+    app.key(key(KeyCode::Esc));
+    assert_eq!(app.input.value, "new token");
+    assert_eq!(app.input.selected_text(), None);
+    app.input.select_all();
+    app.key(key(KeyCode::Backspace));
+    assert!(app.input.value.is_empty());
+    assert_eq!(app.input.selected_text(), None);
 }
 
 #[test]

@@ -16,6 +16,11 @@ pub struct Copied {
     pub notice: &'static str,
     pub sequence: Option<String>,
 }
+#[cfg(any(windows, test))]
+pub struct PendingPaste {
+    pub thread: std::thread::JoinHandle<Option<String>>,
+    pub apply: bool,
+}
 pub struct Clipboard {
     serial: Arc<Mutex<()>>,
     latest: Arc<AtomicU64>,
@@ -66,8 +71,12 @@ impl Clipboard {
         request
     }
 }
+fn over_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
+}
+
 fn command() -> Option<Command> {
-    if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
+    if over_ssh() {
         return None;
     }
     if cfg!(target_os = "macos") {
@@ -95,6 +104,57 @@ fn command() -> Option<Command> {
     }
     None
 }
+
+#[cfg(windows)]
+pub(super) fn read_text() -> Option<String> {
+    use windows_sys::Win32::System::{
+        DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        Ole::CF_UNICODETEXT,
+    };
+
+    if over_ssh() {
+        return None;
+    }
+    // SAFETY: Open the calling desktop's clipboard for reading only. The
+    // system owns the returned handle. Copy text before unlocking and closing.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let text = (|| {
+            let handle = GetClipboardData(u32::from(CF_UNICODETEXT));
+            if handle.is_null() {
+                return None;
+            }
+            let length = GlobalSize(handle) / size_of::<u16>();
+            // The input only accepts 4096 characters. Allow room for UTF-16
+            // pairs and whitespace without reading arbitrary clipboard sizes.
+            const MAX_UNITS: usize = 16 * 1024;
+            let ptr = GlobalLock(handle).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let mut units = Vec::new();
+            let mut text = None;
+            for index in 0..length.min(MAX_UNITS) {
+                // CF_UNICODETEXT initializes the text and its NUL terminator,
+                // but the allocation may also contain unused trailing space.
+                let unit = ptr.add(index).read();
+                if unit == 0 {
+                    text = Some(String::from_utf16_lossy(&units));
+                    break;
+                }
+                units.push(unit);
+            }
+            GlobalUnlock(handle);
+            text
+        })();
+        CloseClipboard();
+        text
+    }
+}
+
 fn write_clipboard(text: &str, stopped: &AtomicBool) -> (&'static str, Option<String>) {
     if let Some(mut cmd) = command() {
         let result = (|| -> std::io::Result<bool> {

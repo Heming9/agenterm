@@ -30,9 +30,10 @@ impl Palette {
     fn status(self, state: State) -> Style {
         match state {
             State::Connected => self.text(colors::SUCCESS),
-            State::Connecting | State::Reconnecting(_) | State::WaitingForConnectionSlot => {
-                self.text(colors::WARNING)
-            }
+            State::CheckingInvitation
+            | State::Connecting
+            | State::Reconnecting(_)
+            | State::WaitingForConnectionSlot => self.text(colors::WARNING),
             _ => self.text(colors::SECONDARY),
         }
     }
@@ -50,6 +51,13 @@ impl App {
     fn status(&self) -> String {
         match self.state {
             State::Disconnected | State::Disconnecting => tr("disconnected.2").into(),
+            State::CheckingInvitation => tr("connection.invitation_check.status").replace(
+                "%d",
+                &self
+                    .invitation_check_seconds()
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
             State::Connecting => tr("connecting").into(),
             State::Connected => tr(if self.mode == ConnectionMode::Temporary {
                 "connected.temporary"
@@ -72,7 +80,7 @@ impl App {
         }
         let mut right = status.clone();
         let available = width - self.metrics.width(&left) - 2;
-        if self.state != State::Disconnected && !self.address.is_empty() {
+        if !self.show_connection_form() && !self.address.is_empty() {
             let address_width = available.saturating_sub(self.metrics.width(&status) + 5);
             if address_width > 0 {
                 let address = if let Some((base, id)) = self.address.rsplit_once("/client/") {
@@ -99,6 +107,13 @@ impl App {
     }
     fn footer(&self) -> String {
         let width = self.body_width();
+        if self.state == State::CheckingInvitation {
+            return self.metrics.truncate(
+                tr("connection.invitation_check.cancel"),
+                usize::from(self.width.saturating_sub(1)),
+                "",
+            );
+        }
         let mut left = if self.state == State::Disconnected {
             tr(if matches!(self.menu, Menu::Mode(_)) {
                 "connection.mode.help"
@@ -231,7 +246,7 @@ impl App {
                 x += width;
             }
         }
-        if self.state == State::Disconnected && self.height >= 6 {
+        if self.show_connection_form() && self.height >= 6 {
             self.render_form(frame);
         }
     }
@@ -282,9 +297,14 @@ impl App {
                 palette.text(colors::SECONDARY),
             )
         } else {
-            (visible, default)
+            let style = if self.input.selected_text().is_some() {
+                default.add_modifier(Modifier::REVERSED)
+            } else {
+                default
+            };
+            (visible, style)
         };
-        let input_cursor = if self.menu == Menu::Input {
+        let input_cursor = if self.accepts_paste() {
             Some(3 + cursor.saturating_sub(left))
         } else {
             None

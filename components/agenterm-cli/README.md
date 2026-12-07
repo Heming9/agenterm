@@ -84,7 +84,10 @@ use arrows, PageUp/PageDown, Home/End or the mouse wheel to scroll. Drag to sele
 and copy, including across wrapped lines; dragging beyond the log scrolls the
 selection. Esc clears the selection, Ctrl+C retries copying while a selection is
 active, otherwise it disconnects and returns to the connection form. On that
-form Ctrl+C clears the token first, then quits. Clipboard writes use platform
+form Ctrl+C clears the token first, then quits. On Windows, use Ctrl+V,
+Ctrl+Shift+V, or Shift+Insert to paste into the connection form. Ctrl+A selects
+the input so Ctrl+C can copy it. Ctrl+Shift+C and Ctrl+Insert also copy selected
+text. Clipboard writes use platform
 commands locally and OSC 52 over SSH (including tmux/screen). Plain mode retains
 natural terminal scrollback and command completion footers.
 

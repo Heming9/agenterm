@@ -209,6 +209,7 @@ pub fn consent(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Disconnected,
+    CheckingInvitation,
     Connecting,
     Connected,
     Reconnecting(u64),
@@ -242,6 +243,10 @@ struct Worker {
     events: Receiver<ClientEvent>,
     thread: JoinHandle<Result<()>>,
 }
+struct InvitationCheck {
+    started: Instant,
+    thread: JoinHandle<Result<Option<ConnectionMode>>>,
+}
 struct App {
     input: Input,
     requested_mode: Option<ConnectionMode>,
@@ -268,6 +273,9 @@ struct App {
     selection: Option<Selection>,
     selection_id: u64,
     clipboard: Clipboard,
+    #[cfg(any(windows, test))]
+    pending_paste: Option<clipboard::PendingPaste>,
+    invitation_check: Option<InvitationCheck>,
     worker: Option<Worker>,
     exiting: bool,
     register_link: bool,
@@ -309,6 +317,9 @@ impl App {
             selection: None,
             selection_id: 0,
             clipboard: Clipboard::default(),
+            #[cfg(any(windows, test))]
+            pending_paste: None,
+            invitation_check: None,
             worker: None,
             exiting: false,
             register_link: false,
@@ -322,7 +333,7 @@ impl App {
         usize::from(self.width.saturating_sub(2).max(1))
     }
     fn log_height(&self) -> usize {
-        if self.state == State::Disconnected {
+        if self.show_connection_form() {
             self.log.welcome_rows
         } else {
             self.body_height()
@@ -334,7 +345,9 @@ impl App {
     fn refresh(&mut self) {
         let height = self.body_height();
         let welcome = match self.state {
-            State::Disconnected if !matches!(self.menu, Menu::Mode(_)) => {
+            State::Disconnected | State::CheckingInvitation
+                if !matches!(self.menu, Menu::Mode(_)) =>
+            {
                 let space = height.saturating_sub(self.connection_form().height());
                 (space > 0).then_some(space)
             }
@@ -364,6 +377,7 @@ impl App {
         self.refresh();
     }
     fn begin(&mut self) {
+        self.input.clear_selection();
         let value = self.input.value.trim();
         if protocol::short_code(value) {
             self.servers = match storage::history() {
@@ -385,13 +399,45 @@ impl App {
             self.message = tr("invalid.agenterm.connection.address.or.token").into();
             return;
         }
-        match connection::authorization(value, self.requested_mode) {
-            Ok((_, mode)) => {
+        let requested_mode = self.requested_mode;
+        if value.starts_with("Agenterm_") {
+            let result = connection::authorization(value, requested_mode).map(|(_, mode)| mode);
+            self.finish_invitation_check(result);
+            return;
+        }
+        if self.invitation_check.is_some() {
+            self.message = tr("connection.invitation_check.stopping").into();
+            return;
+        }
+
+        let value = value.to_owned();
+        let started = Instant::now();
+        match std::thread::Builder::new()
+            .spawn(move || connection::authorization(&value, requested_mode).map(|(_, mode)| mode))
+        {
+            Ok(thread) => {
+                self.invitation_check = Some(InvitationCheck { started, thread });
+                self.state = State::CheckingInvitation;
+                self.message.clear();
+            }
+            Err(error) => self.finish_invitation_check(Err(error.to_string())),
+        }
+    }
+    fn invitation_check_seconds(&self) -> Option<u64> {
+        self.invitation_check
+            .as_ref()
+            .filter(|_| self.state == State::CheckingInvitation)
+            .map(|check| check.started.elapsed().as_secs())
+    }
+    fn finish_invitation_check(&mut self, result: Result<Option<ConnectionMode>>) {
+        self.state = State::Disconnected;
+        match result {
+            Ok(mode) => {
                 self.allowed_mode = mode;
                 self.message.clear();
                 self.menu = Menu::Mode(0);
             }
-            Err(error) => self.message = error,
+            Err(error) => self.message = clean(&error),
         }
     }
     fn connect(&mut self) {
@@ -436,6 +482,11 @@ impl App {
         });
     }
     fn disconnect(&mut self) {
+        if self.state == State::CheckingInvitation {
+            // Keep the task until it finishes so repeated cancellations cannot
+            // accumulate requests. A cancelled task cannot advance the form.
+            self.state = State::Disconnected;
+        }
         if let Some(worker) = &self.worker {
             worker.stopped.store(true, Ordering::SeqCst);
             self.state = State::Disconnecting;
@@ -556,6 +607,36 @@ impl App {
     }
     fn drain(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .invitation_check
+            .as_ref()
+            .is_some_and(|check| check.thread.is_finished())
+        {
+            let check = self.invitation_check.take().unwrap();
+            let result = check
+                .thread
+                .join()
+                .unwrap_or_else(|_| Err(tr("connection.invitation_check.failed").into()));
+            if self.state == State::CheckingInvitation {
+                self.finish_invitation_check(result);
+                changed = true;
+            }
+        }
+        #[cfg(any(windows, test))]
+        if self
+            .pending_paste
+            .as_ref()
+            .is_some_and(|paste| paste.thread.is_finished())
+        {
+            let paste = self.pending_paste.take().unwrap();
+            if let Ok(Some(text)) = paste.thread.join()
+                && paste.apply
+                && self.accepts_paste()
+            {
+                self.paste(&text);
+                changed = true;
+            }
+        }
         for _ in 0..256 {
             let event = self.worker.as_ref().and_then(|w| w.events.try_recv().ok());
             let Some(event) = event else {
@@ -628,12 +709,79 @@ impl App {
         self.scroll = self.scroll.saturating_add_signed(n).min(self.max_scroll());
         self.follow = self.scroll == self.max_scroll();
     }
+    fn accepts_paste(&self) -> bool {
+        self.state == State::Disconnected && self.menu == Menu::Input
+    }
+    fn show_connection_form(&self) -> bool {
+        matches!(self.state, State::Disconnected | State::CheckingInvitation)
+    }
+    fn paste(&mut self, text: &str) {
+        #[cfg(any(windows, test))]
+        self.cancel_paste();
+        self.clear_selection();
+        self.input.insert(text);
+    }
+    #[cfg(any(windows, test))]
+    fn paste_shortcut(
+        &mut self,
+        key: KeyEvent,
+        read: impl FnOnce() -> Option<String> + Send + 'static,
+    ) -> bool {
+        let paste = match key.code {
+            KeyCode::Char('v' | 'V') => {
+                key.modifiers == KeyModifiers::CONTROL
+                    || key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            }
+            KeyCode::Insert => key.modifiers == KeyModifiers::SHIFT,
+            _ => false,
+        };
+        if !paste || !self.accepts_paste() || key.kind != KeyEventKind::Press {
+            return false;
+        }
+        if self.pending_paste.is_none()
+            && let Ok(thread) = std::thread::Builder::new().spawn(read)
+        {
+            self.pending_paste = Some(clipboard::PendingPaste {
+                thread,
+                apply: true,
+            });
+        }
+        true
+    }
+    #[cfg(any(windows, test))]
+    fn cancel_paste(&mut self) {
+        if let Some(paste) = &mut self.pending_paste {
+            paste.apply = false;
+        }
+    }
     fn key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
         }
-        let ctrl_c = matches!(key.code, KeyCode::Char('c' | 'C'))
-            && key.modifiers.contains(KeyModifiers::CONTROL);
+        #[cfg(windows)]
+        if self.paste_shortcut(key, clipboard::read_text) {
+            return;
+        }
+        #[cfg(any(windows, test))]
+        if key.code == KeyCode::Enter
+            && self.pending_paste.as_ref().is_some_and(|paste| paste.apply)
+        {
+            // Wait for the requested paste instead of submitting the old input.
+            return;
+        }
+        #[cfg(any(windows, test))]
+        self.cancel_paste();
+        let ctrl_c =
+            matches!(key.code, KeyCode::Char('c' | 'C')) && key.modifiers == KeyModifiers::CONTROL;
+        if self.state == State::CheckingInvitation {
+            if ctrl_c || key.code == KeyCode::Esc {
+                self.disconnect();
+            }
+            return;
+        }
+        let copy = (matches!(key.code, KeyCode::Char('c' | 'C'))
+            && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT))
+            || (key.code == KeyCode::Insert && key.modifiers == KeyModifiers::CONTROL);
         match self.menu {
             Menu::Mode(mut selected) => {
                 match key.code {
@@ -703,6 +851,10 @@ impl App {
             }
             Menu::Input => {}
         }
+        if copy || (ctrl_c && self.accepts_paste() && self.input.selected_text().is_some()) {
+            self.copy();
+            return;
+        }
         if self.selection.is_some() {
             if ctrl_c && self.selection.as_ref().is_some_and(|s| s.dragged) {
                 self.copy();
@@ -740,6 +892,13 @@ impl App {
             if key.code == KeyCode::Enter {
                 self.begin();
             } else {
+                #[cfg(windows)]
+                if matches!(key.code, KeyCode::Char('a' | 'A'))
+                    && key.modifiers == KeyModifiers::CONTROL
+                {
+                    self.input.select_all();
+                    return;
+                }
                 self.input.key(key);
             }
         } else {
@@ -796,6 +955,9 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                #[cfg(any(windows, test))]
+                self.cancel_paste();
+                self.input.clear_selection();
                 if !self.inside(mouse.column, mouse.row) || self.log.rows.is_empty() {
                     self.clear_selection();
                     return;
@@ -924,6 +1086,12 @@ impl App {
     fn copy(&mut self) {
         let text = self.selected_text();
         if text.is_empty() {
+            if self.accepts_paste()
+                && let Some(input) = self.input.selected_text()
+            {
+                // Log selections use positive IDs for their copy notices.
+                self.clipboard.copy(input.to_owned(), 0);
+            }
             return;
         }
         if let Some(s) = self.selection.as_mut() {
@@ -963,6 +1131,7 @@ pub fn run(
         terminal.draw(|frame| app.render(frame))?;
         let mut dirty = false;
         let mut tick = Instant::now();
+        let mut check_seconds = None;
         loop {
             if shutdown.load(Ordering::SeqCst) {
                 app.exiting = true;
@@ -974,6 +1143,9 @@ pub fn run(
             }
             if tick.elapsed() >= Duration::from_millis(50) {
                 dirty |= app.selection_tick();
+                let elapsed = app.invitation_check_seconds();
+                dirty |= elapsed != check_seconds;
+                check_seconds = elapsed;
                 tick = Instant::now();
             }
             if app.exiting && app.worker.is_none() {
@@ -988,11 +1160,7 @@ pub fn run(
                     Event::Key(key) => app.key(key),
                     Event::Mouse(mouse) => app.mouse(mouse),
                     Event::Resize(w, h) => app.resize(w, h),
-                    Event::Paste(text)
-                        if app.state == State::Disconnected && app.menu == Menu::Input =>
-                    {
-                        app.input.insert(&text)
-                    }
+                    Event::Paste(text) if app.accepts_paste() => app.paste(&text),
                     _ => {}
                 }
                 dirty = true;

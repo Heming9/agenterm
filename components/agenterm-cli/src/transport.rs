@@ -88,14 +88,37 @@ fn invitation_request<T>(
     // redirects are rejected so credentials never follow an untrusted Location.
     let mut bytes = Vec::new();
     let mut block = [0; 2048];
+    let metadata_deadline = (method == "HEAD").then(|| Instant::now() + Duration::from_secs(15));
     loop {
+        if let Some(deadline) = metadata_deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io_error(io::ErrorKind::TimedOut.into()));
+            }
+            let socket = match &stream {
+                MaybeTlsStream::Plain(socket) => socket,
+                MaybeTlsStream::NativeTls(tls) => tls.get_ref(),
+                _ => unreachable!(),
+            };
+            socket.set_read_timeout(Some(remaining)).map_err(io_error)?;
+        }
         let n = stream.read(&mut block).map_err(io_error)?;
         if n == 0 {
             break;
         }
+        let previous = bytes.len();
         bytes.extend_from_slice(&block[..n]);
         if bytes.len() > 65536 {
             return Err(invalid_response("invitation response too large"));
+        }
+        // HEAD has no body. A server can keep the connection open after
+        // sending the headers, so finish metadata validation without EOF.
+        if metadata_deadline.is_some()
+            && bytes[previous.saturating_sub(3)..]
+                .windows(4)
+                .any(|w| w == b"\r\n\r\n")
+        {
+            break;
         }
     }
     let mut headers = [httparse::EMPTY_HEADER; 64];
