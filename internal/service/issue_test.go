@@ -90,7 +90,11 @@ func TestCreateClientRejectsInvalidTimeout(t *testing.T) {
 
 func TestCreateClientTimeoutSchema(t *testing.T) {
 	h := newMultiHarness(t, 0)
-	admin := connectMCPClient(t, h, "admin-test")
+	checkCreateClientTimeoutSchema(t, connectMCPClient(t, h, "admin-test"), "900")
+}
+
+func checkCreateClientTimeoutSchema(t *testing.T, admin *mcp.ClientSession, wantDefault string) {
+	t.Helper()
 	listed, err := admin.ListTools(context.Background(), &mcp.ListToolsParams{})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +117,7 @@ func TestCreateClientTimeoutSchema(t *testing.T) {
 			t.Fatal(err)
 		}
 		timeout := schema.Properties["timeout_seconds"]
-		if timeout.Type != "integer" || timeout.Description == "" || string(timeout.Default) != "900" || timeout.Minimum != 1 || timeout.Maximum != maxInvitationTimeoutSeconds {
+		if timeout.Type != "integer" || !strings.Contains(timeout.Description, wantDefault) || string(timeout.Default) != wantDefault || timeout.Minimum != 1 || timeout.Maximum != maxInvitationTimeoutSeconds {
 			t.Fatalf("incorrect timeout schema: %s", data)
 		}
 		mode := schema.Properties["connection_mode"]

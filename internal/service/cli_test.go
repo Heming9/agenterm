@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServerCLIOptionsAndSeparateCommands(t *testing.T) {
@@ -18,7 +19,7 @@ func TestServerCLIOptionsAndSeparateCommands(t *testing.T) {
 	if !errors.Is(err, flag.ErrHelp) {
 		t.Fatal(err)
 	}
-	wanted := []string{"client-ip-header", "enable-short-code", "instance", "listen", "max-clients-per-ip", "no-password", "passwd", "passwd-file", "public-url", "stdio", "url-prefix"}
+	wanted := []string{"client-ip-header", "default-invitation-timeout", "enable-short-code", "instance", "listen", "max-clients-per-ip", "no-password", "passwd", "passwd-file", "public-url", "stdio", "url-prefix"}
 	actual := make([]string, 0)
 	for _, line := range strings.Split(help.String(), "\n") {
 		if strings.HasPrefix(line, "  -") {
@@ -35,8 +36,20 @@ func TestServerCLIOptionsAndSeparateCommands(t *testing.T) {
 		}
 	}
 	command, err := parseServerCommand(nil, &bytes.Buffer{})
-	if err != nil || command.Action != "start" || command.Paths.Name != "default" || command.Options.Settings.Prefix != "/agenterm" {
+	if err != nil || command.Action != "start" || command.Paths.Name != "default" || command.Options.Settings.Prefix != "/agenterm" || command.InvitationTimeout != 15*time.Minute {
 		t.Fatalf("defaults: %+v %v", command, err)
+	}
+}
+
+func TestCLIInvitationTimeout(t *testing.T) {
+	command, err := parseServerCommand([]string{"start", "--default-invitation-timeout", "1h"}, &bytes.Buffer{})
+	if err != nil || command.InvitationTimeout != time.Hour {
+		t.Fatalf("custom invitation timeout: %v %v", command.InvitationTimeout, err)
+	}
+	for _, value := range []string{"0s", "-1s", "1500ms", "1", "999999999h"} {
+		if _, err := parseServerCommand([]string{"restart", "--default-invitation-timeout", value}, &bytes.Buffer{}); err == nil {
+			t.Fatalf("accepted invalid invitation timeout: %s", value)
+		}
 	}
 }
 

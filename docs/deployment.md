@@ -153,6 +153,7 @@ The current runtime uses API 14. If the new binary reports an incompatible runti
 | `-no-password` | Allow access to the MCP management interface without a password. Mutually exclusive with both key options. |
 | `-max-clients-per-ip` | Maximum connected clients per invitation creator's IP. The server rejects new invitations when online clients and invitations awaiting a first connection reach this limit. Defaults to `0` (unlimited). |
 | `-client-ip-header` | Trusted request header containing a single client IP; empty by default, using the directly connected peer IP. |
+| `-default-invitation-timeout` | Default lifetime for new invitations when `create_client` omits `timeout_seconds`. Defaults to `15m`. Use a duration in whole seconds, such as `1h`. Apply changes with `start`, which retains the running runtime. |
 | `-enable-short-code` | Enable issuing and redeeming short codes; short codes are disabled by default. |
 | `-stdio` | Also serve management MCP over standard input/output, trusting the process owner. |
 

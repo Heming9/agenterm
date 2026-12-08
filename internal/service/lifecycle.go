@@ -43,6 +43,8 @@ type frontend struct {
 	mcpHandler   http.Handler
 	stopping     atomic.Bool
 	shutdown     context.CancelFunc
+
+	invitationTimeoutSeconds int64
 }
 
 const remoteAddrHeader = "X-Agenterm-Ingress-Remote-Addr"
@@ -293,7 +295,8 @@ func runtimeMain(options *runtimeLaunchOptions, controlSocket string, output io.
 	return runRuntime(ctx, s, public, controlListener, settings.ServerSocket)
 }
 
-func serverMain(paths instancePaths, stdio bool, expected runtimeConfig) error {
+func serverMain(command serverCommand, expected runtimeConfig) error {
+	paths := command.Paths
 	c := newRuntimeClient(paths.Runtime)
 	defer c.http.CloseIdleConnections()
 	assets, err := components.Prepare(paths.Dir)
@@ -304,7 +307,13 @@ func serverMain(paths instancePaths, stdio bool, expected runtimeConfig) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(signals)
 	defer cancel()
-	s := &frontend{control: c, clientURL: expected.ClientURL, p2pAssets: assets.P2PDirectory(), shutdown: cancel}
+	s := &frontend{
+		control:                  c,
+		clientURL:                expected.ClientURL,
+		p2pAssets:                assets.P2PDirectory(),
+		shutdown:                 cancel,
+		invitationTimeoutSeconds: int64(command.InvitationTimeout / time.Second),
+	}
 	candidate := paths.backendSocket()
 	listener, err := listenUnix(candidate)
 	if err != nil {
@@ -329,7 +338,7 @@ func serverMain(paths instancePaths, stdio bool, expected runtimeConfig) error {
 		return nil
 	}
 	go func() { <-ctx.Done(); s.stopping.Store(true) }()
-	if stdio {
+	if command.Stdio {
 		return s.runStdio(ctx, srv, listener, &mcp.StdioTransport{}, activate)
 	}
 	err = serveUntilStopped(ctx, srv, listener, serverDrainTimeout, activate)

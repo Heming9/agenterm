@@ -17,11 +17,16 @@ import (
 )
 
 type serverCommand struct {
-	Action  string
-	Paths   instancePaths
-	Options *runtimeLaunchOptions
-	Stdio   bool
+	Action            string
+	Paths             instancePaths
+	Options           *runtimeLaunchOptions
+	Stdio             bool
+	InvitationTimeout time.Duration
 }
+
+// The production build can supply a default with go build -ldflags -X.
+// The startup flag takes precedence over this value.
+var builtInInvitationTimeout = "15m"
 
 func parseServerCommand(args []string, output io.Writer) (serverCommand, error) {
 	action := "start"
@@ -40,6 +45,11 @@ func parseServerCommand(args []string, output io.Writer) (serverCommand, error) 
 	passwordFile := flags.String("passwd-file", "", serverText("mcp.management.key.file"))
 	instance := flags.String("instance", defaultInstance, "Instance name; separates independent servers")
 	stdio := flags.Bool("stdio", false, serverText("mcp.stdio.transport"))
+	defaultTimeout, err := time.ParseDuration(builtInInvitationTimeout)
+	if err != nil {
+		return serverCommand{}, fmt.Errorf("invalid build default for invitation timeout: %w", err)
+	}
+	invitationTimeout := flags.Duration("default-invitation-timeout", defaultTimeout, serverText("invitation.default.timeout"))
 	flags.Usage = func() {
 		fmt.Fprintln(output, "Usage: agenterm-server [start|stop|restart|status] [options]")
 		fmt.Fprintln(output, "\nCommands:")
@@ -71,6 +81,9 @@ func parseServerCommand(args []string, output io.Writer) (serverCommand, error) 
 	}
 	options.Settings.ServerSocket = paths.Server
 	if action == "start" || action == "restart" {
+		if *invitationTimeout < time.Second || *invitationTimeout%time.Second != 0 {
+			return serverCommand{}, errors.New(serverText("invitation.default.timeout.invalid"))
+		}
 		if options.Fields["passwd-file"] {
 			if options.Fields["passwd"] {
 				return serverCommand{}, errors.New(serverText("mcp.management.key.conflicting.sources"))
@@ -93,7 +106,7 @@ func parseServerCommand(args []string, output io.Writer) (serverCommand, error) 
 			return serverCommand{}, err
 		}
 	}
-	return serverCommand{Action: action, Paths: paths, Options: options, Stdio: *stdio}, nil
+	return serverCommand{Action: action, Paths: paths, Options: options, Stdio: *stdio, InvitationTimeout: *invitationTimeout}, nil
 }
 
 // A credentials file contains one bearer value with an optional final line ending.
@@ -183,7 +196,7 @@ func runServerCommand(args []string, output, help io.Writer) (err error) {
 		return err
 	}
 	slog.Info("runtime adopted", "runtime_pid", config.PID)
-	return serverMain(command.Paths, command.Stdio, config)
+	return serverMain(command, config)
 }
 
 func instanceStatus(paths instancePaths, output io.Writer) error {

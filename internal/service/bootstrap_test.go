@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -143,8 +144,8 @@ func TestServerAutomaticallyStartsAndReusesRuntime(t *testing.T) {
 	if err != nil || stillRunning.PID != config.PID {
 		t.Fatalf("runtime died with parent: %+v %v", stillRunning, err)
 	}
-	replacement := startService(t, "server", dir, args...)
-	waitReady(t, origin+"/healthz", http.DefaultTransport, replacement)
+	replacement := startService(t, "server", dir, append(args, "--default-invitation-timeout", "1h")...)
+	waitProcessBackend(t, paths, replacement)
 	after, err := controlCall[runtimeConfig](context.Background(), c, "config", struct{}{})
 	if err != nil || after.PID != config.PID {
 		t.Fatalf("replacement started another runtime: %+v %v", after, err)
@@ -166,6 +167,26 @@ func TestServerAutomaticallyStartsAndReusesRuntime(t *testing.T) {
 	devices = h.call(t, token, "list_client", map[string]any{}, false).(map[string]any)["clients"].([]any)
 	if len(devices) != 1 || devices[0].(map[string]any)["client_id"] != deviceID {
 		t.Fatal("client reconnected during automatic bootstrap")
+	}
+	checkCreateClientTimeoutSchema(t, connectMCPClient(t, h, "admin-test"), "3600")
+	for _, tc := range []struct {
+		args     map[string]any
+		lifetime time.Duration
+	}{
+		{map[string]any{}, time.Hour},
+		{map[string]any{"multi_device": true}, time.Hour},
+		{map[string]any{"timeout_seconds": 60}, time.Minute},
+	} {
+		before := time.Now().Truncate(time.Second)
+		invite := h.call(t, "admin-test", "create_client", tc.args, false).(map[string]any)
+		expires, err := time.Parse(time.RFC3339, invite["expires_at"].(string))
+		if err != nil || expires.Before(before.Add(tc.lifetime)) || expires.After(time.Now().Add(tc.lifetime)) {
+			t.Fatalf("invitation expiry: %v, want lifetime %v (%v)", expires, tc.lifetime, err)
+		}
+		if !strings.Contains(invite["display_text"].(string), fmt.Sprintf("Invitation validity: %d seconds", tc.lifetime/time.Second)) {
+			t.Fatalf("invitation display should show a lifetime of %v", tc.lifetime)
+		}
+		h.call(t, "admin-test", "close_client", map[string]any{"control_token": invite["control_token"]}, false)
 	}
 	changed := append([]string(nil), args...)
 	changed[len(changed)-1] = "3"
@@ -306,7 +327,7 @@ func TestManagedRuntimeStdioStartupAndEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer logs.Close()
-	cmd := exec.Command(executable, "-stdio", "-listen", address, "-public-url", "http://"+address)
+	cmd := exec.Command(executable, "-stdio", "-listen", address, "-public-url", "http://"+address, "--default-invitation-timeout", "1h")
 	cmd.Stderr = logs
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -336,6 +357,7 @@ func TestManagedRuntimeStdioStartupAndEOF(t *testing.T) {
 		t.Fatalf("startup output contaminated stdio: %v", err)
 	}
 	defer session.Close()
+	checkCreateClientTimeoutSchema(t, session, "3600")
 	created, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "create_client", Arguments: map[string]any{}})
 	if err != nil || created.IsError {
 		t.Fatalf("create: %v %v", created, err)
@@ -347,6 +369,9 @@ func TestManagedRuntimeStdioStartupAndEOF(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &credential); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(credential.DisplayText, "Invitation validity: 3600 seconds") {
+		t.Fatal("stdio invitation did not use the configured lifetime")
 	}
 	_ = session.Close()
 	_ = stdin.Close()

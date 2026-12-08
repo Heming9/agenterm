@@ -290,17 +290,21 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		mode.Description = serverText("mcp.connection.mode")
 		mode.Default = json.RawMessage(`""`)
 		mode.Enum = []any{"", protocol.TemporaryConnectionMode}
+		defaultTimeout := s.invitationTimeoutSeconds
+		if defaultTimeout == 0 {
+			defaultTimeout = defaultInvitationTimeoutSeconds
+		}
 		timeout := input.Properties["timeout_seconds"]
-		timeout.Description = serverText("mcp.invitation.timeout.seconds")
+		timeout.Description = fmt.Sprintf(serverText("mcp.invitation.timeout.seconds"), defaultTimeout)
 		timeout.Minimum = new(float64(1))
 		timeout.Maximum = new(float64(maxInvitationTimeoutSeconds))
-		timeout.Default, _ = json.Marshal(defaultInvitationTimeoutSeconds)
+		timeout.Default, _ = json.Marshal(defaultTimeout)
 		// Keep the explicit success schema while allowing errors to omit structured output.
 		addToolWithErrors(ms, toolDefinition("create_client", "mcp.create.a.client.connection.token.and.a.one", input), func(ctx context.Context, _ *mcp.CallToolRequest, a createClientArgs) (*mcp.CallToolResult, createClientResult, error) {
 			var zero createClientResult
 			principal := ctx.Value(mcpAuthKey{}).(mcpPrincipal)
 			if a.TimeoutSeconds == 0 {
-				a.TimeoutSeconds = defaultInvitationTimeoutSeconds
+				a.TimeoutSeconds = defaultTimeout
 			}
 			if a.ConnectionMode != "" {
 				config, err := controlCall[runtimeConfig](ctx, s.control, "config", struct{}{})
