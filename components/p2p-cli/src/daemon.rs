@@ -35,11 +35,20 @@ use str0m::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CONTROL_LIMIT: u64 = 64 * 1024;
 
-// Windows reports an ICMP port-unreachable response on a later UDP receive as
-// WSAECONNRESET. A failed ICE probe must not terminate the entire connection.
-fn transient_udp_receive_error(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock
-        || (cfg!(windows) && error.raw_os_error() == Some(10054))
+// An unreachable ICE candidate must not abort probes to other addresses.
+// macOS can report EHOSTDOWN after ARP fails. On Windows, an ICMP port
+// unreachable can surface as WSAECONNRESET on a subsequent UDP receive.
+fn transient_udp_error(error: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::EHOSTDOWN) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+    ) || (cfg!(windows) && error.raw_os_error() == Some(10054))
 }
 
 fn path_kind(
@@ -1071,13 +1080,7 @@ impl Connection {
                         .ok_or("unknown source socket")?;
                     match socket.udp.send_to(&packet.contents, packet.destination) {
                         Ok(_) => {}
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::WouldBlock
-                                    | io::ErrorKind::NetworkUnreachable
-                                    | io::ErrorKind::HostUnreachable
-                            ) => {}
+                        Err(e) if transient_udp_error(&e) => {}
                         Err(e) => return Err(e.into()),
                     }
                 }
@@ -1277,7 +1280,7 @@ impl Connection {
                             break;
                         }
                     }
-                    Err(e) if transient_udp_receive_error(&e) => {}
+                    Err(e) if transient_udp_error(&e) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -1341,15 +1344,25 @@ fn parse_path(path: &str) -> Result<(&str, &str)> {
 mod tests {
     use super::*;
     #[test]
-    fn udp_receive_only_ignores_expected_transient_errors() {
-        assert!(transient_udp_receive_error(&io::Error::from(
+    fn udp_only_ignores_expected_transient_errors() {
+        #[cfg(target_os = "macos")]
+        assert!(transient_udp_error(&io::Error::from_raw_os_error(
+            libc::EHOSTDOWN
+        )));
+        for kind in [
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::HostUnreachable,
+        ] {
+            assert!(transient_udp_error(&io::Error::from(kind)));
+        }
+        assert!(transient_udp_error(&io::Error::from(
             io::ErrorKind::WouldBlock
         )));
-        assert!(!transient_udp_receive_error(&io::Error::from(
+        assert!(!transient_udp_error(&io::Error::from(
             io::ErrorKind::PermissionDenied
         )));
         assert_eq!(
-            transient_udp_receive_error(&io::Error::from_raw_os_error(10054)),
+            transient_udp_error(&io::Error::from_raw_os_error(10054)),
             cfg!(windows)
         );
     }
