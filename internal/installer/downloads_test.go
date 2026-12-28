@@ -4,9 +4,9 @@ import (
 	"agenterm/internal/components"
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
-	"github.com/ulikunitz/xz"
 	"io"
 	"io/fs"
 	"os"
@@ -35,12 +35,17 @@ func TestDownloadsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 13 {
-		t.Fatalf("got %d downloads, want twelve archives and manifest", len(files))
+	if len(files) != len(clientNames)+1 {
+		t.Fatalf("got %d downloads, want six archives and manifest", len(files))
 	}
+	runtime := components.Downloads(source, "agenterm-client-cli")
 	for _, name := range clientNames {
-		var got []byte
-		gr, err := xz.NewReader(bytes.NewReader(files[strings.TrimSuffix(name, ".exe")+".tar.xz"]))
+		archive := strings.TrimSuffix(name, ".exe") + ".tar.gz"
+		served, err := fs.ReadFile(runtime, archive)
+		if err != nil || !bytes.Equal(files[archive], served) {
+			t.Fatalf("%s differs from on-demand download: %v", archive, err)
+		}
+		gr, err := gzip.NewReader(bytes.NewReader(files[archive]))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +57,7 @@ func TestDownloadsRoundTrip(t *testing.T) {
 		if h.Name != name || h.Mode != 0755 || h.Typeflag != tar.TypeReg {
 			t.Fatalf("unexpected tar header: %+v", h)
 		}
-		got, err = io.ReadAll(tr)
+		got, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,6 +65,9 @@ func TestDownloadsRoundTrip(t *testing.T) {
 			t.Fatalf("extra tar entry: %v", err)
 		}
 		if _, err := io.Copy(io.Discard, gr); err != nil {
+			t.Fatal(err)
+		}
+		if err := gr.Close(); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, source[name].Data) {
@@ -72,11 +80,7 @@ func TestDownloadsRoundTrip(t *testing.T) {
 	}
 	for _, line := range lines {
 		hash, name, ok := strings.Cut(line, "  ")
-		data := files[name]
-		if raw, exists := source[name]; exists {
-			data = raw.Data
-		}
-		if !ok || data == nil || hash != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		if !ok || source[name] == nil || hash != fmt.Sprintf("%x", sha256.Sum256(source[name].Data)) {
 			t.Fatalf("incorrect checksum: %s", line)
 		}
 	}
@@ -112,7 +116,7 @@ func TestEmbeddedReleaseDownloads(t *testing.T) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".tar.xz") && !strings.HasSuffix(name, ".tar.gz") && !strings.HasSuffix(name, ".zip") {
+		if !strings.HasSuffix(name, ".tar.gz") {
 			continue
 		}
 		release, err := os.ReadFile(filepath.Join(directory, name))

@@ -223,7 +223,7 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			http.ServeContent(w, r, name, time.Time{}, strings.NewReader(strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)))
 			return
 		}
-		if name != "SHA256SUMS" && !downloadArchive.MatchString(strings.TrimSuffix(name, ".sha256")) {
+		if name != "SHA256SUMS" && !clientAsset.MatchString(strings.TrimSuffix(name, ".sha256")) {
 			writeNotFound(w)
 			return
 		}
@@ -247,4 +247,4 @@ func clientDownloadName(target string) string {
 	}
 }
 
-var downloadArchive = regexp.MustCompile(`^agenterm-client-cli-((macos|linux)-(amd64|arm64)(\.(tar\.xz|tar\.gz))?|windows-(amd64|arm64)(\.exe|\.tar\.xz|\.zip))$`)
+var clientAsset = regexp.MustCompile(`^agenterm-client-cli-((macos|linux)-(amd64|arm64)(\.tar\.gz)?|windows-(amd64|arm64)(\.exe|\.tar\.gz))$`)

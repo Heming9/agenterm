@@ -138,7 +138,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     name = binary_name(os_name, arch)
     blob = io.BytesIO()
-    with tarfile.open(fileobj=blob, mode="w:xz", preset=9, format=tarfile.USTAR_FORMAT) as archive:
+    with tarfile.open(fileobj=blob, mode="w:gz", compresslevel=9, format=tarfile.USTAR_FORMAT) as archive:
         entry = tarfile.TarInfo(exe)
         entry.size, entry.mode = len(data), 0o755
         archive.addfile(entry, io.BytesIO(data))

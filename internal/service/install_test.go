@@ -32,7 +32,6 @@ func installTarShim(t *testing.T, directory string) {
 	script := `#!/bin/sh
 case "${AGENTERM_TEST_TAR_MODE:-}" in
  raw) exit 2 ;;
- gzip) for arg do case "$arg" in *.tar.xz) exit 2 ;; esac; done ;;
 esac
 exec '` + strings.ReplaceAll(realTar, "'", "'\"'\"'") + `' "$@"
 `
@@ -62,7 +61,7 @@ func TestShellInvitationDelegatesAuthorizationToClient(t *testing.T) {
 	}
 	name := "agenterm-client-cli-linux-amd64"
 	client := []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then printf '0.22.0\\n'; exit 0; fi\nprintf 'arg=%s token=%s\\n' \"$1\" \"$2\"\nif [ -t 0 ]; then printf 'client-input: '; read -r answer; printf 'received:%s\\n' \"$answer\"; fi\n")
-	archive := name + ".tar.xz"
+	archive := name + ".tar.gz"
 	for filename, data := range installerFixture(t, client) {
 		write(filepath.Join(assets, filename), data, 0o600)
 	}
@@ -160,17 +159,15 @@ func TestShellInvitationDelegatesAuthorizationToClient(t *testing.T) {
 	if count := strings.Count(string(logContent), archive+"\n"); count != 2 {
 		t.Fatalf("archive downloaded %d times after corruption", count)
 	}
-	for _, choice := range []struct{ mode, asset string }{{"gzip", name + ".tar.gz"}, {"raw", name}} {
-		t.Setenv("AGENTERM_TEST_TAR_MODE", choice.mode)
-		write(cached, []byte("corrupted"), 0700)
-		before, _ := os.ReadFile(log)
-		if output := run(); !strings.Contains(output, "正在下载客户端") {
-			t.Fatalf("%s fallback failed: %s", choice.mode, output)
-		}
-		after, _ := os.ReadFile(log)
-		if !strings.Contains(string(after[len(before):]), "/"+choice.asset+"\n") {
-			t.Fatalf("%s downloaded wrong format: %s", choice.mode, after[len(before):])
-		}
+	t.Setenv("AGENTERM_TEST_TAR_MODE", "raw")
+	before, _ := os.ReadFile(log)
+	if output := run(); !strings.Contains(output, "正在下载客户端") {
+		t.Fatalf("raw fallback failed: %s", output)
+	}
+	after, _ := os.ReadFile(log)
+	requests := string(after[len(before):])
+	if !strings.Contains(requests, "/"+name+"\n") || strings.Contains(requests, ".tar.gz") {
+		t.Fatalf("expected only raw download: %s", requests)
 	}
 	t.Setenv("AGENTERM_TEST_TAR_MODE", "")
 	// A bad download must never be run or replace the existing cache.

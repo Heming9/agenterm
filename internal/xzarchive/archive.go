@@ -3,14 +3,10 @@ package xzarchive
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
-	"compress/flate"
-	"compress/gzip"
 	"errors"
 	"io"
 	"sort"
-	"time"
 
 	"github.com/ulikunitz/xz"
 	"github.com/ulikunitz/xz/lzma"
@@ -50,12 +46,6 @@ func Write(w io.Writer, files map[string][]byte) error {
 		return err
 	}
 	return zw.Close()
-}
-
-func Single(name string, data []byte) ([]byte, error) {
-	var out bytes.Buffer
-	err := Write(&out, map[string][]byte{name: data})
-	return out.Bytes(), err
 }
 
 // Read accepts regular files only. The caller validates the allowed entry names.
@@ -102,49 +92,4 @@ func Read(data []byte) (map[string][]byte, error) {
 		return nil, errors.New("trailing component archive data")
 	}
 	return files, nil
-}
-
-// SingleFormat provides compatibility formats without changing the source binary.
-func SingleFormat(name string, data []byte, format string) ([]byte, error) {
-	if format == "tar.xz" {
-		return Single(name, data)
-	}
-	var out bytes.Buffer
-	if format == "zip" {
-		zw := zip.NewWriter(&out)
-		zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestCompression) })
-		h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
-		h.SetMode(0755)
-		w, err := zw.CreateHeader(h)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = w.Write(data); err != nil {
-			return nil, err
-		}
-		if err = zw.Close(); err != nil {
-			return nil, err
-		}
-	} else if format == "tar.gz" {
-		gz, err := gzip.NewWriterLevel(&out, gzip.BestCompression)
-		if err != nil {
-			return nil, err
-		}
-		tw := tar.NewWriter(gz)
-		if err = tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(data)), Mode: 0755, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}); err != nil {
-			return nil, err
-		}
-		if _, err = tw.Write(data); err != nil {
-			return nil, err
-		}
-		if err = tw.Close(); err != nil {
-			return nil, err
-		}
-		if err = gz.Close(); err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, errors.New("unsupported component compression format")
-	}
-	return out.Bytes(), nil
 }

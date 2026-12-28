@@ -76,7 +76,9 @@ Persistent authorization keeps a reusable client in the following directories:
 
 The sender can set `create_client.connection_mode` to `"temporary"` so the authorization menu offers temporary approval or denial. This requires CLI 0.22.0 or later.
 
-On Windows, paste the invitation command directly into an interactive Command Prompt (CMD). Its syntax differs from a saved batch file. Installation and P2P use Windows `curl.exe`, `certutil.exe` and `findstr.exe` and require no PowerShell. Both prefer XZ, then ZIP, when the system `tar.exe` can extract them. Otherwise they download the EXE directly. Archive and executable SHA-256 checks are separate.
+On Windows, paste the invitation command directly into an interactive Command Prompt (CMD). Its syntax differs from a saved batch file. Installation and P2P use Windows `curl.exe`, `certutil.exe` and `findstr.exe` and require no PowerShell.
+
+On Windows, macOS and Linux, the installer and P2P helper use tar.gz if the system tar command can extract it. Otherwise they download the executable directly. They verify the archive before extraction and the executable before launch. A failed SHA-256 check stops the download process.
 
 Run the one-click command from the invitation and select temporary authorization. The installer downloads and runs the client in the system temporary directory. Agenterm streams terminal output without creating a local session log. It can write temporary scripts to run commands. On normal exit the installer removes its downloaded copy and temporary files. Changes made by the assistance task and any existing client installation are preserved. If the installer is forcibly stopped or the device loses power, temporary files can remain.
 

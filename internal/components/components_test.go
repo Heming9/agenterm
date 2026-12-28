@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,10 +27,27 @@ func TestEmbeddedP2PDistributionCoversAllPlatforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	downloads := Downloads(os.DirFS(paths.P2PDirectory()), "p2p-cli")
 	for _, platform := range []string{"darwin", "linux", "windows"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			if !manifest.Supports(platform, arch) {
-				t.Errorf("missing %s/%s", platform, arch)
+				t.Fatalf("missing %s/%s", platform, arch)
+			}
+			name, err := p2p.Filename(platform, arch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive := strings.TrimSuffix(name, ".exe") + ".tar.gz"
+			packed, err := fs.ReadFile(downloads, archive)
+			if err != nil {
+				t.Fatalf("%s: %v", archive, err)
+			}
+			raw, err := fs.ReadFile(downloads, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(unpackDownload(t, packed, "p2p-cli"+filepath.Ext(name)), raw) {
+				t.Errorf("%s differs from embedded binary", archive)
 			}
 		}
 	}
@@ -84,13 +102,13 @@ func TestBundleInstallReuseAndUpgrade(t *testing.T) {
 	if filepath.Dir(paths.Root) != filepath.Join(base, "components") || paths.ClientVersion != "1.2.3" {
 		t.Fatal(paths.Root)
 	}
-	cli, err := fs.ReadFile(Downloads(paths.ClientCLI(), "agenterm-client-cli"), "agenterm-client-cli-windows-arm64.tar.xz")
+	cli, err := fs.ReadFile(Downloads(paths.ClientCLI(), "agenterm-client-cli"), "agenterm-client-cli-windows-arm64.tar.gz")
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := xzarchive.Read(cli)
-	if err != nil || !bytes.Equal(decoded["agenterm-client-cli-windows-arm64.exe"], files["client-cli/agenterm-client-cli-windows-arm64.exe"]) {
-		t.Fatalf("invalid generated download: %v", err)
+	decoded := unpackDownload(t, cli, "agenterm-client-cli-windows-arm64.exe")
+	if !bytes.Equal(decoded, files["client-cli/agenterm-client-cli-windows-arm64.exe"]) {
+		t.Fatal("invalid generated download")
 	}
 	file := filepath.Join(paths.P2PDirectory(), "p2p-cli-macos-arm64")
 	old, err := os.ReadFile(file)

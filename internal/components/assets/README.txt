@@ -25,25 +25,21 @@ list and P2P source manifest. No platform archives are generated at startup.
 Valid caches are verified and reused. Old frontends retain immutable directories.
 The server embeds a Go XZ decoder, independent of installed compression programs.
 
-Distribution packs only the requested OS/architecture/format. The frontend shares
+Distribution packs only the requested OS/architecture. The frontend shares
 concurrent packing work and caches derived bytes in bounded memory (128 MiB per
 component). It does not write derived archives into the raw component directory.
-CLI/P2P endpoints offer tar.xz, Unix tar.gz, Windows ZIP, and the raw executable.
-Each downloadable filename also supports a .sha256 endpoint. Installers verify
-archive downloads and the final executable against its source SHA-256.
-
-macOS/Linux probe tar support and select tar.xz, then tar.gz, then the raw
-binary. Windows CMD installers and P2P scripts share internal/cmdfetch. They
-probe the system tar.exe for tar.xz and ZIP in order, then use the raw EXE
-if neither works. curl.exe downloads the selected payload. certutil.exe and
-findstr.exe verify archives before extraction and always verify executables
-against the source hash, including cache hits. Verification failures are fatal.
+CLI and P2P endpoints offer tar.gz and the raw executable on every platform.
+Each downloadable filename also supports a .sha256 endpoint. The scripts in
+internal/fetch test extraction with a small tar.gz sample. If the system tar
+cannot extract it, they download the executable directly. They verify archives
+before extraction and always verify executables against the source hash,
+including cache hits. Verification failures are fatal.
 
 A release with existing CLI binaries can use --client-dir and --download-output.
-The Go packer and HTTP download path share the deterministic per-file encoders.
+The Go packer and HTTP download path share the deterministic tar.gz encoder.
 GitHub Release publishes only original executables and version metadata.
 HTTP distribution generates archives only on demand. scripts/build_server.py prepares raw sources for local build/deploy
-helpers without generating all download formats.
+helpers without generating download archives.
 
 The two Cargo.toml package versions determine component reuse. Bump the relevant
 package version to release changes. A bundle with matching versions and verified

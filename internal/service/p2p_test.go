@@ -37,6 +37,28 @@ func p2pTestAssets(t *testing.T) string {
 	t.Setenv("P2P_CLI_STUN", "none")
 	return directory
 }
+func TestP2PDownloadFormats(t *testing.T) {
+	front := &frontend{p2pAssets: p2pTestAssets(t)}
+	get := func(suffix string, status int) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		front.p2pHTTP(w, httptest.NewRequest("GET", "/p2p/downloads/p2p-cli-linux-amd64"+suffix, nil))
+		if w.Code != status {
+			t.Fatalf("%q returned %d, want %d", suffix, w.Code, status)
+		}
+		return w.Body.Bytes()
+	}
+	for _, suffix := range []string{"", ".tar.gz"} {
+		hash := sha256.Sum256(get(suffix, http.StatusOK))
+		if strings.TrimSpace(string(get(suffix+".sha256", http.StatusOK))) != hex.EncodeToString(hash[:]) {
+			t.Errorf("wrong P2P checksum for %q", suffix)
+		}
+	}
+	for _, suffix := range []string{".zip", ".tar.xz", ".tar.xz.sha256", ".tar.gz.sha256.sha256"} {
+		get(suffix, http.StatusNotFound)
+	}
+}
+
 func TestP2PDownloadsUseOneVerifiedManifestPerFrontend(t *testing.T) {
 	dir := p2pTestAssets(t)
 	front := &frontend{p2pAssets: dir}

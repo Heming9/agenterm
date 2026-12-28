@@ -59,16 +59,21 @@ trap 'exit 130' HUP INT TERM
 say installer.2.4.preparing.client
 name="agenterm-client-cli-$os-$arch"
 binary="$work/$name"
-download_asset() {
-  timeout=$1
-  shift
-  curl --connect-timeout 10 --max-time "$timeout" --retry 2 --retry-delay 1 \
-    --retry-max-time "$timeout" "$@"
+@DOWNLOAD_SH@
+stage() {
+  case "$1" in
+    download) say installer.downloading.client ;;
+    verify_archive) say installer.download.complete.verifying.and.extracting ;;
+  esac
+}
+fetch_error() {
+  case "$1" in
+    archive) say installer.archive.checksum.mismatch >&2 ;;
+    extract) say installer.invalid.client.archive >&2 ;;
+    binary) say installer.client.checksum.mismatch >&2 ;;
+  esac
 }
 download_asset 15 -fsS "$base/SHA256SUMS" -o "$work/SHA256SUMS"
-checksum() {
-  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
-}
 expected() {
   awk -v file="$1" '$2 == file && $1 ~ /^[[:xdigit:]]+$/ && length($1) == 64 {print tolower($1); exit}' "$work/SHA256SUMS"
 }
@@ -91,37 +96,7 @@ if [ -n "$cache_root" ] && [ -f "$cached" ] && [ ! -L "$cached" ] && [ -x "$cach
   say installer.cached.client.verified.skipping.download
 else
   if [ -e "$binary" ]; then rm -f "$binary"; fi
-  say installer.downloading.client
-  archive_format=raw
-  if command -v tar >/dev/null 2>&1; then
-    printf '\375\067\172\130\132\000\000\004\346\326\264\106\002\000\041\001\014\000\000\000\217\230\101\234\340\003\377\000\013\135\000\000\157\375\377\377\243\267\177\106\062\000\000\000\014\047\151\040\227\143\170\303\000\001\047\200\010\000\000\000\056\171\256\255\261\304\147\373\002\000\000\000\000\004\131\132' > "$work/probe.tar.xz"
-    if tar -tf "$work/probe.tar.xz" >/dev/null 2>&1; then
-      archive_format=tar.xz
-    else
-      printf '\037\213\010\000\000\000\000\000\002\377\143\140\030\005\243\140\024\214\124\000\000\056\257\265\357\000\004\000\000' > "$work/probe.tar.gz"
-      if tar -tf "$work/probe.tar.gz" >/dev/null 2>&1; then archive_format=tar.gz; fi
-    fi
-    rm -f "$work/probe.tar.xz" "$work/probe.tar.gz"
-  fi
-  asset="$name"
-  if [ "$archive_format" != raw ]; then asset="$name.$archive_format"; fi
-  expected_asset=$expected_binary
-  if [ "$archive_format" != raw ]; then
-    download_asset 30 -fsS "$base/$asset.sha256" -o "$work/archive.sha256"
-    expected_asset=$(awk 'NR == 1 && $1 ~ /^[[:xdigit:]]+$/ && length($1) == 64 { print tolower($1) }' "$work/archive.sha256")
-  fi
-  [ -n "$expected_asset" ] || { say installer.missing.archive.checksum >&2; exit 1; }
-  if [ -t 2 ]; then
-    download_asset 180 -fS --progress-bar "$base/$asset" -o "$work/$asset"
-  else
-    download_asset 180 -fsS "$base/$asset" -o "$work/$asset"
-  fi
-  say installer.download.complete.verifying.and.extracting
-  [ "$(checksum "$work/$asset")" = "$expected_asset" ] || { say installer.archive.checksum.mismatch >&2; exit 1; }
-  if [ "$archive_format" != raw ]; then tar -xf "$work/$asset" -C "$work" "$name"; fi
-  [ -f "$work/$name" ] && [ ! -L "$work/$name" ] || { say installer.invalid.client.archive >&2; exit 1; }
-  [ "$(checksum "$work/$name")" = "$expected_binary" ] || { say installer.client.checksum.mismatch >&2; exit 1; }
-  chmod 700 "$work/$name"
+  fetch_binary "$base/$name" "$work" "$name" "$expected_binary"
   say installer.client.verified
 fi
 if ! client_version=$(AGENTERM_SKIP_LINK_REGISTRATION=1 "$binary" -version) ||

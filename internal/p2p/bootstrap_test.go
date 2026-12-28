@@ -1,7 +1,7 @@
 package p2p
 
 import (
-	"agenterm/internal/xzarchive"
+	"agenterm/internal/targz"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -34,8 +35,8 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 	}
 	config := []byte(`{"session":"0123456789abcdef0123456789abcdef","token":"private-test-token"}`)
 	sh, cmd := Scripts(manifest, "https://example.test/custom", config, false, false)
-	if strings.Contains(sh, "@") || strings.Contains(cmd, "@MODE@") || !strings.Contains(sh, "https://example.test/custom/p2p/downloads/") {
-		t.Fatal("bootstrap placeholders or prefix incorrect")
+	if !strings.Contains(sh, "https://example.test/custom/p2p/downloads/") {
+		t.Fatal("missing P2P download URL prefix")
 	}
 	stopSh, stopCMD := Scripts(manifest, "https://example.test/custom", config, false, true)
 	if strings.Contains(stopSh, "private-test-token") || strings.Contains(stopCMD, "private-test-token") || !strings.Contains(stopSh, "--session '0123456789abcdef0123456789abcdef'") {
@@ -51,8 +52,17 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 		}
 	}
 	_, remote := Scripts(manifest, "https://example.test/custom", nil, true, false)
+	placeholder := regexp.MustCompile("@[A-Z0-9_]+@")
+	for _, script := range []string{sh, cmd, stopSh, stopCMD, remote} {
+		if marker := placeholder.FindString(script); marker != "" {
+			t.Fatalf("unresolved bootstrap placeholder %s", marker)
+		}
+		if !strings.Contains(script, ".tar.gz") || strings.Contains(script, ".tar.xz") || strings.Contains(script, ".zip") {
+			t.Fatal("expected gzip-only bootstrap")
+		}
+	}
 	for _, script := range []string{stopCMD, remote} {
-		for _, fragment := range []string{"@MODE@", "@PLATFORM@", "@DOWNLOAD@", "@CMD_CONFIG@", "@ASSET_CASES@", "@FLAGS@", "powershell", base64.StdEncoding.EncodeToString(config)[:64]} {
+		for _, fragment := range []string{"powershell", base64.StdEncoding.EncodeToString(config)[:64]} {
 			if strings.Contains(strings.ToLower(script), strings.ToLower(fragment)) {
 				t.Fatalf("unexpected placeholder, interpreter or credentials in CMD script")
 			}
@@ -112,14 +122,12 @@ func main() {
 	// Start cold, then reuse the verified executable in the second launch.
 	base := "/p2p/downloads/" + strings.TrimSuffix(name, ".exe")
 	files := map[string][]byte{base + ".exe": payload}
-	for _, ext := range []string{"zip", "tar.xz"} {
-		packed, err := xzarchive.SingleFormat("p2p-cli.exe", payload, ext)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[base+"."+ext] = packed
-		files[base+"."+ext+".sha256"] = fmt.Appendf(nil, "%x\n", sha256.Sum256(packed))
+	packed, err := targz.Single("p2p-cli.exe", payload)
+	if err != nil {
+		t.Fatal(err)
 	}
+	files[base+".tar.gz"] = packed
+	files[base+".tar.gz.sha256"] = fmt.Appendf(nil, "%x\n", sha256.Sum256(packed))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if data, ok := files[r.URL.Path]; ok {
 			w.Write(data)

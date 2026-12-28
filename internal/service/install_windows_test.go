@@ -61,7 +61,7 @@ func main() {
 	var corrupt atomic.Bool
 	var mux http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".exe") || strings.HasSuffix(r.URL.Path, ".tar.xz") || strings.HasSuffix(r.URL.Path, ".zip") {
+		if strings.HasSuffix(r.URL.Path, ".exe") || strings.HasSuffix(r.URL.Path, ".tar.gz") {
 			lastDownload.Store(r.URL.Path)
 			count.Add(1)
 			if corrupt.Load() {
@@ -102,20 +102,16 @@ func main() {
 	if out, err := run(launcher); err != nil || count.Load() != 1 || !strings.Contains(out, target+" lang=en") {
 		t.Fatalf("launcher lost stdin or failed: %v\n%s", err, out)
 	}
-	// Native Windows tar may support XZ or only ZIP. The fixture and
-	// server support both, so a capable host must avoid the raw binary.
+	// Check the host decoder against the actual compressed fixture.
 	suffix := ".exe"
 	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
 	const member = "agenterm-client-cli-windows-amd64.exe"
-	for _, ext := range []string{".tar.xz", ".zip"} {
-		archive := filepath.Join(root, strings.TrimSuffix(member, ".exe")+ext)
-		probe := exec.Command(filepath.Join(sys, "tar.exe"), "-xOf", archive, member)
-		probe.Dir = sys
-		probe.Env = append(os.Environ(), "PATH="+sys)
-		if probe.Run() == nil {
-			suffix = ext
-			break
-		}
+	archive := filepath.Join(root, strings.TrimSuffix(member, ".exe")+".tar.gz")
+	probe := exec.Command(filepath.Join(sys, "tar.exe"), "-xzOf", archive, member)
+	probe.Dir = sys
+	probe.Env = append(os.Environ(), "PATH="+sys)
+	if probe.Run() == nil {
+		suffix = ".tar.gz"
 	}
 	if !strings.HasSuffix(lastDownload.Load().(string), suffix) {
 		t.Fatalf("unexpected cold download: %s", lastDownload.Load())

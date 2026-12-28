@@ -140,6 +140,6 @@ A registration wait that expires while the helper is still running returns `stat
 or imply that ICE negotiation failed. Precise output is returned when an updated client reports
 bootstrap completion. Updated server scripts and the updated remote client are both needed for
 precise stages; older scripts still provide their captured error output under `remote_launch`.
-The private runtime API is version 18. Update and restart
-both frontend and retained runtime together; a mixed version is rejected instead of reporting
-an empty pairing result as a success.
+The private runtime API is version 19. Upgrade and restart both the frontend and
+runtime together. An older runtime generates P2P scripts that request retired
+archive formats, so the frontend rejects mixed versions.

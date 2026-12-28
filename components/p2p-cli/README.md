@@ -73,7 +73,7 @@ python3 scripts/build_p2p_cli.py --output dist/p2p-assets
 
 Windows 构建使用 `-C target-feature=+crt-static` 静态链接 C 运行库，目标电脑无需另装 Visual C++ Redistributable；直接运行 Cargo 时也需通过 `RUSTFLAGS` 指定此选项。
 
-macOS 和 Windows 的XZ 下载包限制为 2 MiB，原生构建时检查；兼容格式和直接下载的原始程序可以更大。release 使用 `panic = "abort"` 减少栈展开代码，普通错误仍按原有路径处理和清理；Rust panic 会直接终止进程，可能留下未提交临时文件。
+macOS 和 Windows 的 `tar.gz` 下载包限制为 2 MiB，原生构建和服务端分发时检查。直接下载的原始程序可以更大。release 使用 `panic = "abort"` 减少栈展开代码，普通错误仍按原有路径处理和清理；Rust panic 会直接终止进程，可能留下未提交临时文件。
 
 将所需平台的原生构建结果合并：
 
@@ -88,7 +88,10 @@ python3 scripts/build_components.py --client-dir dist --p2p-assets dist/p2p-asse
 python3 scripts/build_server.py --output dist/agenterm-server
 ```
 
-唯一内嵌资源为 `internal/components/assets/components.tar.xz`，内部包含 `client-cli/`、`p2p-cli/` 的原始程序和全包校验清单，在同一个 XZ 流中整体压缩。生成统一包时要求 P2P 六种组合齐全，缺少任意一种直接失败。Server 启动时只把原始程序和源文件校验清单原子解压到实例运行目录的 `components/<包哈希>/`，不需要额外部署组件目录；组件下载路由继续使用公开路径前缀。收到下载请求后，Server 才按目标平台和格式打包，合并同一包的并发构建并缓存结果。客户端实际探测解压能力：macOS/Linux 优先 `tar.xz`、其次 `tar.gz`；缺少解压能力时直接下载源程序。Windows 的安装器和 P2P 共用 CMD 下载逻辑，探测系统 tar.exe 对 tar.xz 和 ZIP 的支持，按此顺序选择可用格式。两者均不可用时直接下载 EXE。压缩包解压前校验 SHA-256，校验失败即停止。每种方式最终都核对同一个源程序 SHA-256，无需额外安装解压工具。Server 内置 Go XZ 编解码器。缺少目标平台归档或校验不通过时，MCP 明确返回错误。修改 Rust CLI 后，先在各原生平台用 `python3 scripts/build_client.py --output dist` 构建，收齐六个程序再运行 `go generate ./internal/components`，它会复用统一包中既有的 P2P 原始程序。
+唯一内嵌资源为 `internal/components/assets/components.tar.xz`，内部包含 `client-cli/`、`p2p-cli/` 的原始程序和全包校验清单，在同一个 XZ 流中整体压缩。生成统一包时要求 P2P 六种组合齐全，缺少任意一种直接失败。Server 启动时只把原始程序和源文件校验清单原子解压到实例运行目录的 `components/<包哈希>/`，不需要额外部署组件目录；组件下载路由继续使用公开路径前缀。收到下载请求后，Server 才为目标平台生成 tar.gz 包，合并并发请求并缓存结果。
+
+安装器和 P2P 共用 internal/fetch 中的下载脚本。Windows 通过 CMD 调用系统 tar.exe，macOS 和 Linux 通过 sh 调用 tar。脚本先尝试解压内置的小样本，解压能力不足时直接下载原始程序。下载压缩包时，脚本先核对压缩包 SHA-256，再提取指定文件。启动前还会核对可执行文件的 SHA-256，任何校验失败都会停止。
+Server 内置 Go XZ 编解码器。缺少目标平台归档或校验不通过时，MCP 明确返回错误。修改 Rust CLI 后，先在各原生平台用 `python3 scripts/build_client.py --output dist` 构建，收齐六个程序再运行 `go generate ./internal/components`，它会复用统一包中既有的 P2P 原始程序。
 
 `P2P_CLI_STUN` 在 Runtime 启动时配置 STUN 主机与端口，默认 `stun.l.google.com:19302`，本机测试设为 `none`。它由协商协议返回给组件，组件使用者无需另行配置；更改已有 Runtime 的环境配置需要按既有规则重启 Runtime。
 

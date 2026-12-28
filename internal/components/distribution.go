@@ -1,7 +1,7 @@
 package components
 
 import (
-	"agenterm/internal/xzarchive"
+	"agenterm/internal/targz"
 	"bytes"
 	"crypto/sha256"
 	"fmt"
@@ -15,9 +15,9 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-var archiveName = regexp.MustCompile(`^(agenterm-client-cli|p2p-cli)-(macos|linux|windows)-(amd64|arm64)\.(tar\.xz|tar\.gz|zip)$`)
+var archiveName = regexp.MustCompile(`^(agenterm-client-cli|p2p-cli)-(macos|linux|windows)-(amd64|arm64)\.tar\.gz$`)
 
-// Downloads exposes original executables and packs only requested formats.
+// Downloads exposes original executables and packs tar.gz archives on demand.
 // Each frontend keeps a bounded memory cache; no derived archives are installed.
 func Downloads(source fs.FS, component string) fs.FS {
 	return &distribution{source: source, component: component, cache: map[string][]byte{}}
@@ -63,10 +63,10 @@ func (d *distribution) Open(name string) (fs.File, error) {
 				b = []byte(fmt.Sprintf("%x\n", hash.Sum(nil)))
 			} else {
 				match := archiveName.FindStringSubmatch(name)
-				if match == nil || match[1] != d.component || (match[4] == "zip" && match[2] != "windows") || (match[4] == "tar.gz" && match[2] == "windows") {
+				if match == nil || match[1] != d.component {
 					return nil, fs.ErrNotExist
 				}
-				rawName := strings.TrimSuffix(name, "."+match[4])
+				rawName := strings.TrimSuffix(name, ".tar.gz")
 				if match[2] == "windows" {
 					rawName += ".exe"
 				}
@@ -84,12 +84,12 @@ func (d *distribution) Open(name string) (fs.File, error) {
 						member += ".exe"
 					}
 				}
-				b, err = xzarchive.SingleFormat(member, raw, match[4])
+				b, err = targz.Single(member, raw)
 				if err != nil {
 					return nil, err
 				}
-				if d.component == "p2p-cli" && match[4] == "tar.xz" && match[2] != "linux" && len(b) > 2<<20 {
-					return nil, fmt.Errorf("p2p-cli XZ download exceeds 2 MiB")
+				if d.component == "p2p-cli" && match[2] != "linux" && len(b) > 2<<20 {
+					return nil, fmt.Errorf("p2p-cli tar.gz download exceeds 2 MiB")
 				}
 			}
 			d.mu.Lock()

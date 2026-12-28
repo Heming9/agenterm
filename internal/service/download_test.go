@@ -3,6 +3,7 @@ package service
 import (
 	"agenterm/internal/components"
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,9 @@ func TestGeneratedReleaseDownloads(t *testing.T) {
 	assets := installerFixture(t, []byte(strings.Repeat("client output\n", 100)))
 	source := make(fstest.MapFS)
 	for name, data := range assets {
-		source[name] = &fstest.MapFile{Data: data}
+		if !strings.HasSuffix(name, ".tar.gz") {
+			source[name] = &fstest.MapFile{Data: data}
+		}
 	}
 	h := downloadHandler("v1.2.3", source)
 	for name, data := range assets {
@@ -53,6 +56,14 @@ func TestGeneratedReleaseDownloads(t *testing.T) {
 					t.Fatalf("incorrect %s body", method)
 				}
 			}
+			if name != "SHA256SUMS" {
+				r := httptest.NewRequest("GET", "/downloads/v1.2.3/"+name+".sha256", nil)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != 200 || w.Body.String() != fmt.Sprintf("%x\n", sha256.Sum256(data)) {
+					t.Errorf("download checksum differs for %s", name)
+				}
+			}
 			r := httptest.NewRequest("GET", "/downloads/v1.2.3/"+name, nil)
 			r.Header.Set("Range", "bytes=1-4")
 			w := httptest.NewRecorder()
@@ -66,7 +77,7 @@ func TestGeneratedReleaseDownloads(t *testing.T) {
 
 func TestReleaseDownloads(t *testing.T) {
 	assets := fstest.MapFS{
-		"agenterm-client-cli-linux-amd64.tar.xz": {Data: []byte("archive")},
+		"agenterm-client-cli-linux-amd64.tar.gz": {Data: []byte("archive")},
 		"SHA256SUMS":                             {Data: []byte("manifest")},
 		"README.txt":                             {Data: []byte("private build note")},
 	}
@@ -79,8 +90,10 @@ func TestReleaseDownloads(t *testing.T) {
 		{"/downloads/v1.2.3/install.cmd", 200},
 		{"/downloads/v1.2.3/install.ps1", 404},
 		{"/downloads/v1.2.3/SHA256SUMS", 200},
-		{"/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.xz", 200},
-		{"/downloads/v1.2.3/agenterm-client-cli-windows-arm64.tar.xz", 404},
+		{"/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.gz", 200},
+		{"/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.xz", 404},
+		{"/downloads/v1.2.3/agenterm-client-cli-windows-arm64.zip", 404},
+		{"/downloads/v1.2.3/agenterm-client-cli-windows-arm64.exe.tar.gz", 404},
 		{"/downloads/v1.2.3/agenterm-client-cli-linux-amd64", 404},
 		{"/downloads/v1.2.3/README.txt", 404},
 		{"/downloads/v1.2.3/", 404},
@@ -94,12 +107,12 @@ func TestReleaseDownloads(t *testing.T) {
 		}
 		if tc.status == 200 && strings.Contains(tc.path, "install.") {
 			// Project attribution may link to GitHub; downloads must stay local.
-			if strings.Contains(w.Body.String(), "@RELEASE_TAG@") || strings.Contains(w.Body.String(), "github.com/Heming9/agenterm/releases/download/") || strings.Contains(w.Body.String(), "raw.githubusercontent.com") || !strings.Contains(w.Body.String(), "v1.2.3") {
+			if !strings.Contains(w.Body.String(), ".tar.gz") || strings.Contains(w.Body.String(), ".tar.xz") || strings.Contains(w.Body.String(), ".zip") || strings.Contains(w.Body.String(), "@RELEASE_TAG@") || strings.Contains(w.Body.String(), "github.com/Heming9/agenterm/releases/download/") || strings.Contains(w.Body.String(), "raw.githubusercontent.com") || !strings.Contains(w.Body.String(), "v1.2.3") {
 				t.Fatalf("script not self-contained: %s", tc.path)
 			}
 		}
 	}
-	r := httptest.NewRequest("GET", "/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.xz", nil)
+	r := httptest.NewRequest("GET", "/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.gz", nil)
 	r.Header.Set("Range", "bytes=0-2")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

@@ -17,9 +17,9 @@ import (
 
 // Version the private API independently of release versions. Additive changes
 // remain compatible; incompatible changes require a new API version.
-// Version 17 pairs the CMD bootstrap with a Windows CLI that can execute it.
-// The runtime constructs the remote P2P script, independently of the frontend.
-const controlVersion = "18"
+// The runtime generates remote P2P scripts. Version 19 keeps their archive
+// URLs in sync with the gzip downloads served by the frontend.
+const controlVersion = "19"
 const controlVersionHeader = "X-Agenterm-Control-Version"
 
 type control interface {

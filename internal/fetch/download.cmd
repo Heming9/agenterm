@@ -1,19 +1,14 @@
 :fetch
 call :stage download
 if not exist "%sys%\tar.exe" goto raw
-set "format=tar.xz"
-call :probe tar.xz && goto compressed
-set "format=zip"
-call :probe zip || goto raw
-
-:compressed
-set "archiveURL=%url:~0,-4%.%format%"
-"%sys%\curl.exe" -q -gfLsS --connect-timeout 10 --max-time 180 "%archiveURL%" -o "%work%\download.%format%" || exit /b 1
+call :probe || goto raw
+set "archiveURL=%url:~0,-4%.tar.gz"
+"%sys%\curl.exe" -q -gfLsS --connect-timeout 10 --max-time 180 "%archiveURL%" -o "%work%\download.tar.gz" || exit /b 1
 "%sys%\curl.exe" -q -gfLsS --connect-timeout 10 --max-time 30 "%archiveURL%.sha256" -o "%work%\archive.sha256" || exit /b 1
 call :stage verify_archive
 call :verifyArchive || exit /b 1
 call :stage extract
-call :extract download.%format% %member% >"%candidate%" || exit /b 1
+call :extract download.tar.gz %member% >"%candidate%" || exit /b 1
 goto verifyDownload
 
 :raw
@@ -24,19 +19,18 @@ call :stage verify_binary
 goto verify
 
 :probe
-rem Both fixtures contain a single file called test. Exercise the real decoder.
-if "%1"=="tar.xz" >"%work%\probe.b64" echo /Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/AFhdADoZSs4bsPsKzEtLq5zZFAnOLfSQxBfCQBOX8EmrHxPyKJbS1ifPx4slZgNX5GdRqhEuy5aSsVvO72MU0TdvQWv39o4nCNnPvWnUx19QIyqWQZat6Fl0KgAAhieET5tnKRUAAXSAUAAAADokDSmxxGf7AgAAAAAEWVo=
-if "%1"=="zip" >"%work%\probe.b64" echo UEsDBBQAAAAIAFGZnF2DFtyMAwAAAAEAAAAEAAAAdGVzdKsAAFBLAQIUAxQAAAAIAFGZnF2DFtyMAwAAAAEAAAAEAAAAAAAAAAAAAACAAQAAAAB0ZXN0UEsFBgAAAAABAAEAMgAAACUAAAAAAA==
-"%sys%\certutil.exe" -decode "%work%\probe.b64" "%work%\probe.%1" >nul 2>&1 || exit /b 1
-call :extract probe.%1 test >nul 2>&1
+rem The probe has one file named test. Use the same decoder as the real download.
+>"%work%\probe.b64" echo H4sIAAAAAAAC/ytJLS5hoDEwAAIzExMwDQToNBAYIrFB4mZmxmYMCgYMdAClxSWJRUArGUYmqGAYBaNgFIyCUTASAQDt9tTsAAgAAA==
+"%sys%\certutil.exe" -decode "%work%\probe.b64" "%work%\probe.tar.gz" >nul 2>&1 || exit /b 1
+call :extract probe.tar.gz test >nul 2>&1
 exit /b %errorlevel%
 
 :extract
-rem Some bsdtar builds try an external xz. Keep its search in System32.
+rem Restrict any external decoder lookup to the system directory.
 setlocal
 set "PATH=%sys%"
 pushd "%sys%" || exit /b 1
-"%sys%\tar.exe" -xOf "%work%\%1" "%2"
+"%sys%\tar.exe" -xzOf "%work%\%1" "%2"
 set "rc=%errorlevel%"
 popd
 exit /b %rc%
@@ -44,7 +38,7 @@ exit /b %rc%
 :verifyArchive
 rem Scope the temporary archive digest so the original EXE pin always survives.
 setlocal
-set "candidate=%work%\download.%format%"
+set "candidate=%work%\download.tar.gz"
 call :lines archive.sha256 || exit /b 1
 "%sys%\findstr.exe" /r /x "[0-9a-fA-F][0-9a-fA-F]*" "%work%\lines" >"%work%\digest" || exit /b 1
 set "expected="

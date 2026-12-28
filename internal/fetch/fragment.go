@@ -1,6 +1,6 @@
-// Package cmdfetch embeds the shared Windows download routines in each
+// Package fetch embeds shared download routines in each
 // bootstrap script so clients need no separate helper download.
-package cmdfetch
+package fetch
 
 import _ "embed"
 
@@ -10,8 +10,13 @@ import _ "embed"
 //go:embed platform.cmd
 var Platform string
 
-// Script requires delayed expansion off, a :stage callback and the variables
+// CMD requires delayed expansion off, a :stage callback and the variables
 // sys, work, url (ending in .exe), candidate, member and expected (EXE SHA-256).
 //
 //go:embed download.cmd
-var Script string
+var CMD string
+
+// Shell provides the POSIX installer and P2P download functions.
+//
+//go:embed download.sh
+var Shell string

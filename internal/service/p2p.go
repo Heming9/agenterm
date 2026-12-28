@@ -342,14 +342,10 @@ func (s *frontend) p2pHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		file := strings.TrimPrefix(path, "downloads/")
+		requested := strings.TrimSuffix(file, ".sha256")
 		for _, asset := range manifest.Artifacts {
-			base := strings.TrimSuffix(asset.File, ".exe")
-			requested := strings.TrimSuffix(file, ".sha256")
-			compatible := base + ".tar.gz"
-			if asset.Platform == "windows" {
-				compatible = base + ".zip"
-			}
-			if requested == asset.File || requested == base+".tar.xz" || requested == compatible {
+			archive := strings.TrimSuffix(asset.File, ".exe") + ".tar.gz"
+			if requested == asset.File || requested == archive {
 				w.Header().Del("Content-Type")
 				http.ServeFileFS(w, r, s.p2pDownloads, file)
 				return

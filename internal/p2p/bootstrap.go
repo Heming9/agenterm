@@ -2,7 +2,7 @@
 package p2p
 
 import (
-	"agenterm/internal/cmdfetch"
+	"agenterm/internal/fetch"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -114,7 +114,7 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 	for _, a := range m.Artifacts {
 		key := a.Platform + "/" + a.Arch
 		url := strings.TrimRight(base, "/") + "/p2p/downloads/" + a.File
-		fmt.Fprintf(&shCases, "  %s) url=%s; expected=%s; source=%s ;;\n", key, shQuote(url), shQuote(strings.ToLower(a.SHA256)), shQuote(a.File))
+		fmt.Fprintf(&shCases, "  %s) url=%s; expected=%s ;;\n", key, shQuote(url), shQuote(strings.ToLower(a.SHA256)))
 		if a.Platform == "windows" {
 			fmt.Fprintf(&cmdCases, "if \"%%arch%%\"==\"%s\" (\n  set \"url=%s\"\n  set \"expected=%s\"\n)\n", a.Arch, cmdURL(url), strings.ToLower(a.SHA256))
 		}
@@ -135,7 +135,7 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 		encoded = ""
 	}
 	replacements := []string{"@VERSION@", m.Version, "@CONFIG_B64@", encoded, "@MODE@", mode, "@SESSION@", parameters.Session}
-	sh := strings.NewReplacer(append(replacements, "@ASSET_CASES@", shCases.String())...).Replace(shellTemplate)
+	sh := strings.NewReplacer(append(replacements, "@DOWNLOAD_SH@", fetch.Shell, "@ASSET_CASES@", shCases.String())...).Replace(shellTemplate)
 	// Keep both the batch command length and certutil input lines bounded.
 	// Remote launches already have a private config.json in their workspace.
 	var configLines strings.Builder
@@ -150,7 +150,7 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 		}
 	}
 	cmd := strings.NewReplacer(append(replacements,
-		"@PLATFORM@", cmdfetch.Platform, "@DOWNLOAD@", cmdfetch.Script,
+		"@PLATFORM@", fetch.Platform, "@DOWNLOAD@", fetch.CMD,
 		"@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
 	return sh, strings.ReplaceAll(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n", "\r\n")
 }

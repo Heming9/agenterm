@@ -1,4 +1,4 @@
-// agenterm-pack builds the solid component bundle and deterministic XZ downloads.
+// agenterm-pack builds the solid component bundle and deterministic tar.gz downloads.
 package main
 
 import (
