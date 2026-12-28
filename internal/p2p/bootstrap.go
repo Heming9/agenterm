@@ -2,6 +2,7 @@
 package p2p
 
 import (
+	"agenterm/internal/cmdfetch"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -149,6 +150,6 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 		}
 	}
 	cmd := strings.NewReplacer(append(replacements,
-		"@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
-	return sh, strings.ReplaceAll(cmd, "\n", "\r\n")
+		"@DOWNLOAD@", cmdfetch.Script, "@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
+	return sh, strings.ReplaceAll(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n", "\r\n")
 }

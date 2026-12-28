@@ -88,7 +88,7 @@ python3 scripts/build_components.py --client-dir dist --p2p-assets dist/p2p-asse
 python3 scripts/build_server.py --output dist/agenterm-server
 ```
 
-唯一内嵌资源为 `internal/components/assets/components.tar.xz`，内部包含 `client-cli/`、`p2p-cli/` 的原始程序和全包校验清单，在同一个 XZ 流中整体压缩。生成统一包时要求 P2P 六种组合齐全，缺少任意一种直接失败。Server 启动时只把原始程序和源文件校验清单原子解压到实例运行目录的 `components/<包哈希>/`，不需要额外部署组件目录；组件下载路由继续使用公开路径前缀。收到下载请求后，Server 才按目标平台和格式打包，合并同一包的并发构建并缓存结果。客户端实际探测解压能力：macOS/Linux 优先 `tar.xz`、其次 `tar.gz`；缺少解压能力时直接下载源程序。Windows 通过 CMD 调用系统自带的 curl.exe 下载原始程序，用 certutil.exe 和 findstr.exe 验证文件。每种方式最终都核对同一个源程序 SHA-256，无需额外安装解压工具。Server 内置 Go XZ 编解码器。缺少目标平台归档或校验不通过时，MCP 明确返回错误。修改 Rust CLI 后，先在各原生平台用 `python3 scripts/build_client.py --output dist` 构建，收齐六个程序再运行 `go generate ./internal/components`，它会复用统一包中既有的 P2P 原始程序。
+唯一内嵌资源为 `internal/components/assets/components.tar.xz`，内部包含 `client-cli/`、`p2p-cli/` 的原始程序和全包校验清单，在同一个 XZ 流中整体压缩。生成统一包时要求 P2P 六种组合齐全，缺少任意一种直接失败。Server 启动时只把原始程序和源文件校验清单原子解压到实例运行目录的 `components/<包哈希>/`，不需要额外部署组件目录；组件下载路由继续使用公开路径前缀。收到下载请求后，Server 才按目标平台和格式打包，合并同一包的并发构建并缓存结果。客户端实际探测解压能力：macOS/Linux 优先 `tar.xz`、其次 `tar.gz`；缺少解压能力时直接下载源程序。Windows 的安装器和 P2P 共用 CMD 下载逻辑，探测系统 tar.exe 对 tar.xz 和 ZIP 的支持，按此顺序选择可用格式。两者均不可用时直接下载 EXE。压缩包解压前校验 SHA-256，校验失败即停止。每种方式最终都核对同一个源程序 SHA-256，无需额外安装解压工具。Server 内置 Go XZ 编解码器。缺少目标平台归档或校验不通过时，MCP 明确返回错误。修改 Rust CLI 后，先在各原生平台用 `python3 scripts/build_client.py --output dist` 构建，收齐六个程序再运行 `go generate ./internal/components`，它会复用统一包中既有的 P2P 原始程序。
 
 `P2P_CLI_STUN` 在 Runtime 启动时配置 STUN 主机与端口，默认 `stun.l.google.com:19302`，本机测试设为 `none`。它由协商协议返回给组件，组件使用者无需另行配置；更改已有 Runtime 的环境配置需要按既有规则重启 Runtime。
 

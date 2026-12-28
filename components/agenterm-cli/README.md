@@ -111,6 +111,9 @@ natural terminal scrollback and command completion footers.
   runs the verified native helper in the foreground and stops it when the
   WebSocket connection ends.
   Windows installation and P2P use CMD, curl.exe, certutil.exe and findstr.exe.
+  Both probe the system tar.exe for XZ and ZIP support, in that order, and
+  download the EXE directly when neither format is supported. Each archive
+  is verified before extraction and the EXE is verified before use.
   PowerShell is optional and only runs for explicitly selected sessions.
 
 ## Networking and portability

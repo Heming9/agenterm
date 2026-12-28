@@ -76,7 +76,7 @@ gemini mcp add --transport http --scope user agenterm https://agenterm.net/mcp
 
 发起方可将 `create_client.connection_mode` 设为 `"temporary"`，此时授权菜单只显示临时和拒绝，需要 CLI 0.22.0 或更新版本。
 
-在 Windows 上，将邀请中的一键命令直接粘贴到命令提示符（CMD）中运行。该命令使用交互式 CMD 语法，不能原样保存为批处理文件。安装及 P2P 文件传输使用系统自带的 `curl.exe`、`certutil.exe` 和 `findstr.exe`，无需 PowerShell。
+在 Windows 上，将邀请中的一键命令直接粘贴到命令提示符（CMD）中运行。该命令使用交互式 CMD 语法，不能原样保存为批处理文件。安装及 P2P 文件传输使用系统自带的 `curl.exe`、`certutil.exe` 和 `findstr.exe`，无需 PowerShell。系统自带的 `tar.exe` 能解压时优先下载 XZ 包，其次选择 ZIP 包。两种格式均不支持时直接下载 EXE。压缩包和可执行文件分别校验 SHA-256。
 
 运行邀请中的一键命令并选择临时授权后，客户端仅在系统临时目录安装和运行。Agenterm 不把会话输出保存为本地日志，待执行命令可写入临时脚本。正常结束后，引导脚本删除本次下载的客户端和临时文件，协助任务对本机文件和配置的改动会保留。从已安装的客户端发起临时连接时，原有安装会保留。断电或强制关闭引导脚本时，临时文件可能残留。
 

@@ -61,7 +61,7 @@ func main() {
 	var corrupt atomic.Bool
 	var mux http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".exe") {
+		if strings.HasSuffix(r.URL.Path, ".exe") || strings.HasSuffix(r.URL.Path, ".tar.xz") || strings.HasSuffix(r.URL.Path, ".zip") {
 			lastDownload.Store(r.URL.Path)
 			count.Add(1)
 			if corrupt.Load() {
@@ -102,6 +102,24 @@ func main() {
 	if out, err := run(launcher); err != nil || count.Load() != 1 || !strings.Contains(out, target+" lang=en") {
 		t.Fatalf("launcher lost stdin or failed: %v\n%s", err, out)
 	}
+	// Native Windows tar may support XZ or only ZIP. The fixture and
+	// server support both, so a capable host must avoid the raw binary.
+	suffix := ".exe"
+	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	const member = "agenterm-client-cli-windows-amd64.exe"
+	for _, ext := range []string{".tar.xz", ".zip"} {
+		archive := filepath.Join(root, strings.TrimSuffix(member, ".exe")+ext)
+		probe := exec.Command(filepath.Join(sys, "tar.exe"), "-xOf", archive, member)
+		probe.Dir = sys
+		probe.Env = append(os.Environ(), "PATH="+sys)
+		if probe.Run() == nil {
+			suffix = ext
+			break
+		}
+	}
+	if !strings.HasSuffix(lastDownload.Load().(string), suffix) {
+		t.Fatalf("unexpected cold download: %s", lastDownload.Load())
+	}
 	if _, err := os.Stat(cache); !os.IsNotExist(err) {
 		t.Fatalf("unexpected persistent install: %v", err)
 	}
@@ -134,11 +152,46 @@ func main() {
 	if err := os.WriteFile(cached, []byte("corrupt cache"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the missing-tar branch without altering the host installation.
+	raw := strings.ReplaceAll(w.Body.String(), `\tar.exe`, `\missing-tar.exe`)
+	if err := os.WriteFile(filepath.Join(root, "raw.cmd"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("raw.cmd"); err != nil || !strings.Contains(out, target) || !strings.HasSuffix(lastDownload.Load().(string), ".exe") {
+		t.Fatalf("raw fallback: %v\n%s", err, out)
+	}
 	corrupt.Store(true)
-	if out, err := run("test.cmd"); err == nil || strings.Contains(out, "arg=-token") || !strings.Contains(out, "Client checksum mismatch") {
-		t.Fatalf("checksum rejection: %v\n%s", err, out)
+	for _, tc := range []struct{ script, message string }{
+		{"raw.cmd", "Client checksum mismatch"}, {"test.cmd", "Archive checksum mismatch"},
+	} {
+		if suffix == ".exe" && tc.script == "test.cmd" {
+			continue
+		}
+		before := count.Load()
+		out, err := run(tc.script)
+		if err == nil || count.Load() != before+1 || strings.Contains(out, "arg=-token") || !strings.Contains(out, tc.message) {
+			t.Fatalf("%s checksum rejection: %v\n%s", tc.script, err, out)
+		}
 	}
 	corrupt.Store(false)
+	if suffix != ".exe" {
+		// A valid archive digest must never replace the executable pin.
+		sums := filepath.Join(root, "SHA256SUMS")
+		original, err := os.ReadFile(sums)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := strings.ReplaceAll(string(original), fmt.Sprintf("%x", sha256.Sum256(client)), strings.Repeat("0", 64))
+		if err := os.WriteFile(sums, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run("test.cmd"); err == nil || !strings.Contains(out, "Client checksum mismatch") || strings.Contains(out, target) {
+			t.Fatalf("executable pin was ignored: %v\n%s", err, out)
+		}
+		if err := os.WriteFile(sums, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range []struct{ process, native, want string }{
 		{"amd64", "", "amd64"}, {"ARM64", "", "arm64"}, {"x86", "AMD64", "amd64"}, {"AMD64", "ARM64", "arm64"}, {"x86", "", ""}, {"x86", "unknown", ""},
 	} {
@@ -148,7 +201,7 @@ func main() {
 			if err == nil || !strings.Contains(out, "Unsupported architecture") || lastDownload.Load() != "" {
 				t.Fatalf("architecture %+v: %v\n%s", tc, err, out)
 			}
-		} else if err != nil || !strings.Contains(out, target) || !strings.HasSuffix(lastDownload.Load().(string), "/agenterm-client-cli-windows-"+tc.want+".exe") {
+		} else if err != nil || !strings.Contains(out, target) || !strings.HasSuffix(lastDownload.Load().(string), "/agenterm-client-cli-windows-"+tc.want+suffix) {
 			t.Fatalf("architecture %+v: %v\n%s", tc, err, out)
 		}
 	}

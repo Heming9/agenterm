@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"agenterm/internal/xzarchive"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,13 +109,26 @@ func main() {
 		t.Fatal(err)
 	}
 	manifest := Manifest{Version: "test-1", Artifacts: []Artifact{{Platform: runtime.GOOS, Arch: runtime.GOARCH, File: name, SHA256: expected}}}
-	cache := filepath.Join(root, "agenterm", "p2p-cli", "test-1-"+expected)
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		t.Fatal(err)
+	// Start cold, then reuse the verified executable in the second launch.
+	base := "/p2p/downloads/" + strings.TrimSuffix(name, ".exe")
+	files := map[string][]byte{base + ".exe": payload}
+	for _, ext := range []string{"zip", "tar.xz"} {
+		packed, err := xzarchive.SingleFormat("p2p-cli.exe", payload, ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[base+"."+ext] = packed
+		files[base+"."+ext+".sha256"] = fmt.Appendf(nil, "%x\n", sha256.Sum256(packed))
 	}
-	if err := os.WriteFile(filepath.Join(cache, "p2p-cli.exe"), payload, 0700); err != nil {
-		t.Fatal(err)
-	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if data, ok := files[r.URL.Path]; ok {
+			w.Write(data)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	t.Setenv("NO_PROXY", "127.0.0.1")
 	t.Setenv("LOCALAPPDATA", root)
 	t.Setenv("TEMP", root)
 	t.Setenv("RANDOM", "spoofed")
@@ -123,6 +139,7 @@ func main() {
 	for _, foreground := range []bool{false, true} {
 		t.Run(fmt.Sprintf("foreground=%v", foreground), func(t *testing.T) {
 			dir := t.TempDir()
+			_, statErr := os.Stat(filepath.Join(root, "agenterm", "p2p-cli", "test-1-"+expected, "p2p-cli.exe"))
 			embedded := config
 			if foreground {
 				embedded = nil
@@ -130,7 +147,7 @@ func main() {
 					t.Fatal(err)
 				}
 			}
-			_, script := Scripts(manifest, "https://example.test", embedded, foreground, false)
+			_, script := Scripts(manifest, server.URL, embedded, foreground, false)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if err := os.WriteFile(filepath.Join(dir, "start.cmd"), []byte(script), 0600); err != nil {
@@ -146,6 +163,9 @@ func main() {
 			}
 			if workspaces, err := filepath.Glob(filepath.Join(root, "agenterm-p2p-*")); err != nil || len(workspaces) != 0 {
 				t.Fatalf("bootstrap did not remove credential workspace: %v %v", workspaces, err)
+			}
+			if strings.Contains(stderr.String(), "AGENTERM_P2P_STAGE=download") != os.IsNotExist(statErr) {
+				t.Fatalf("unexpected cache behavior: %s", stderr.String())
 			}
 			if bytes.Contains(stderr.Bytes(), []byte("private-test-token")) {
 				t.Fatal("bootstrap disclosed negotiation token")

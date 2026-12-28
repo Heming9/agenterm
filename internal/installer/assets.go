@@ -2,6 +2,7 @@
 package installer
 
 import (
+	"agenterm/internal/cmdfetch"
 	"agenterm/internal/i18n"
 	"agenterm/internal/theme"
 	"embed"
@@ -25,6 +26,7 @@ func Script(name string) ([]byte, error) {
 	logo := theme.TerminalLogo()
 	wordmark := theme.InstallerWordmark()
 	template := strings.NewReplacer(
+		"@DOWNLOAD@", cmdfetch.Script,
 		"@LOGO_TOP@", logo[0], "@LOGO_MIDDLE@", logo[1], "@LOGO_BOTTOM@", logo[2],
 		"@WORDMARK_TOP@", wordmark[0], "@WORDMARK_BOTTOM@", wordmark[1],
 		"@COLOR_PRIMARY_SGR@", theme.PrimarySGR(),

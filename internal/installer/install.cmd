@@ -31,7 +31,7 @@ echo Agenterm [@RELEASE_TAG@]  https://github.com/Heming9/agenterm
 echo %installer.license%
 call :prepare
 if errorlevel 1 goto cleanup
-"%program%" -token "%~1"
+"%candidate%" -token "%~1"
 :cleanup
 set "result=%errorlevel%"
 if defined previousCP chcp %previousCP% >nul
@@ -49,7 +49,7 @@ if not defined arch (
 )
 echo %installer.2.4.preparing.client%
 set "binary=agenterm-client-cli-windows-%arch%.exe"
-set "program=%work%\%binary%"
+set "candidate=%work%\%binary%"
 "%sys%\curl.exe" -q -gfLsS --max-time 30 "%base%/SHA256SUMS" -o "%work%\sums" || exit /b 1
 call :lines sums || goto missing
 "%sys%\findstr.exe" /r /x /c:"[0-9a-fA-F][0-9a-fA-F]*  agenterm-client-cli-windows-%arch%\.exe" "%work%\lines" >"%work%\expected" || goto missing
@@ -61,24 +61,21 @@ if not "%expected:~64%"=="" goto missing
 if not defined APPDATA goto download
 set "cache=%APPDATA%\Agenterm\cli\agenterm-cli-%expected%.exe"
 if not exist "%cache%" goto download
-copy /b /y "%cache%" "%program%" >nul || goto download
+copy /b /y "%cache%" "%candidate%" >nul || goto download
 call :verify || goto download
 echo %installer.cached.client.verified.skipping.download%
 goto version
 
 :download
-echo %installer.downloading.client%
-"%sys%\curl.exe" -q -gfL --max-time 180 "%base%/%binary%" -o "%program%" || exit /b 1
-call :verify || (
-  echo %installer.client.checksum.mismatch% >&2
-  exit /b 1
-)
+set "url=%base%/%binary%"
+set "member=%binary%"
+call :fetch || goto failed
 echo %installer.client.verified%
 
 :version
 setlocal
 set "AGENTERM_SKIP_LINK_REGISTRATION=1"
-"%program%" -version >"%work%\version" || goto incompatible
+"%candidate%" -version >"%work%\version" || goto incompatible
 call :lines version || goto incompatible
 "%sys%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" "%work%\lines" >"%work%\numbers" || goto incompatible
 for /f "usebackq tokens=1,2 delims=." %%a in ("%work%\numbers") do (
@@ -93,14 +90,19 @@ exit /b 1
 echo %installer.missing.client.checksum% >&2
 exit /b 1
 
-:verify
-"%sys%\certutil.exe" -hashfile "%program%" SHA256 >"%work%\hash" || exit /b 1
-"%sys%\findstr.exe" /i /x /l "%expected%" "%work%\hash" >nul
-exit /b %errorlevel%
-
-:lines
-rem FINDSTR /X expects CRLF. Only copy candidate lines as data through
-rem FOR variables, with delayed expansion off and no CALL or shell pipe.
-"%sys%\findstr.exe" /r /b "[0-9a-fA-F]" "%work%\%1" >"%work%\candidates" || exit /b 1
-(for /f "usebackq delims=" %%l in ("%work%\candidates") do @echo %%l) >"%work%\lines"
+:stage
+set "failure="
+if "%1"=="download" echo %installer.downloading.client%
+if "%1"=="verify_archive" (
+  echo %installer.download.complete.verifying.and.extracting%
+  set "failure=%installer.archive.checksum.mismatch%"
+)
+if "%1"=="extract" set "failure=%installer.invalid.client.archive%"
+if "%1"=="verify_binary" set "failure=%installer.client.checksum.mismatch%"
 exit /b 0
+
+:failed
+if defined failure echo %failure% >&2
+exit /b 1
+
+@DOWNLOAD@

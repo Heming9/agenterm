@@ -33,8 +33,11 @@ Each downloadable filename also supports a .sha256 endpoint. Installers verify
 archive downloads and the final executable against its source SHA-256.
 
 macOS/Linux probe tar support and select tar.xz, then tar.gz, then the raw
-binary. Windows CMD installers and P2P scripts download the raw .exe directly
-with curl.exe and verify SHA-256 with certutil.exe and findstr.exe. Cache validation always uses the executable's source hash.
+binary. Windows CMD installers and P2P scripts share internal/cmdfetch. They
+probe the system tar.exe for tar.xz and ZIP in order, then use the raw EXE
+if neither works. curl.exe downloads the selected payload. certutil.exe and
+findstr.exe verify archives before extraction and always verify executables
+against the source hash, including cache hits. Verification failures are fatal.
 
 A release with existing CLI binaries can use --client-dir and --download-output.
 The Go packer and HTTP download path share the deterministic per-file encoders.

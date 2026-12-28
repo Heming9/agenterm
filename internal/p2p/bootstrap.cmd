@@ -37,11 +37,9 @@ if exist "%candidate%" (
   call :verify && goto ready
 )
 if "@MODE@"=="stop" exit /b 1
->&2 echo AGENTERM_P2P_STAGE=download
 set "candidate=%work%\p2p-cli.exe"
-"%sys%\curl.exe" -q -gfLsS --connect-timeout 10 --max-time 120 --output "%candidate%" "%url%" || exit /b 1
->&2 echo AGENTERM_P2P_STAGE=verify_binary
-call :verify || exit /b 1
+set "member=p2p-cli.exe"
+call :fetch || exit /b 1
 move /y "%candidate%" "%bin%" >nul 2>&1
 rem A concurrent bootstrap may have published the same verified executable.
 set "candidate=%bin%"
@@ -63,7 +61,8 @@ exit /b %errorlevel%
 "%bin%" stop --session "@SESSION@"
 exit /b %errorlevel%
 
-:verify
-"%sys%\certutil.exe" -hashfile "%candidate%" SHA256 >"%work%\hash.txt" || exit /b 1
-"%sys%\findstr.exe" /i /x /l "%expected%" "%work%\hash.txt" >nul
-exit /b %errorlevel%
+:stage
+>&2 echo AGENTERM_P2P_STAGE=%1
+exit /b 0
+
+@DOWNLOAD@
