@@ -15,7 +15,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -58,6 +61,7 @@ type p2pRoom struct {
 	created                                                          time.Time
 	ready                                                            chan struct{}
 	offer, answer                                                    []byte
+	localCandidate, remoteCandidate                                  []byte
 	diagnostic                                                       *protocol.P2PDiagnostic
 }
 type p2pSignalInput struct {
@@ -218,6 +222,23 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 	return p2pStartData{BaseURL: publicBase(s.clientURL), Session: room.id, LocalID: room.localID, RemoteID: room.remoteID, LocalConfig: p2pConfig(publicBase(s.clientURL), room, false)}, nil
 }
 
+// str0m emits one bare UDP srflx line with a redacted related address.
+var p2pCandidate = regexp.MustCompile(`^candidate:[a-zA-Z0-9+/]{1,32} 1 udp ([1-9][0-9]{0,9}) ([0-9.]{7,15}) ([1-9][0-9]{0,4}) typ srflx raddr 0\.0\.0\.0 rport 0(?: ufrag [a-zA-Z0-9+/]{4,256})?$`)
+
+func validP2PSDP(action, sdp string) bool {
+	if action != "candidate" {
+		return strings.HasPrefix(sdp, "v=0") && strings.Contains(sdp, "a=candidate:")
+	}
+	fields := p2pCandidate.FindStringSubmatch(sdp)
+	if fields == nil {
+		return false
+	}
+	_, priorityErr := strconv.ParseUint(fields[1], 10, 31)
+	ip, err := netip.ParseAddr(fields[2])
+	_, portErr := strconv.ParseUint(fields[3], 10, 16)
+	return priorityErr == nil && portErr == nil && err == nil && ip.Is4() && (ip.IsGlobalUnicast() || ip.IsLoopback())
+}
+
 func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSignalResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,12 +256,6 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 	if status, err := s.authorize(in.Identity.request(), valid); err != nil {
 		return p2pSignalResult{}, authControlError(status, err)
 	}
-	// The CLI registers before the Agent. Let it prepare the offer early on
-	// Unix. In mixed-platform sessions keep Windows on the answering side:
-	// a Windows offer can time out during the cross-network DTLS handshake.
-	// Both directions of file transfer are available to either role.
-	clientOffers := room.client.info.Environment.Platform != "windows"
-	offerer := remote == clientOffers
 	if in.Action == "register" {
 		if in.Method != http.MethodPost {
 			return p2pSignalResult{}, methodNotAllowed("POST")
@@ -255,25 +270,42 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		if stun == "" {
 			stun = "stun.l.google.com:19302"
 		}
-		body, _ := json.Marshal(map[string]any{"client_id": id, "offerer": offerer, "stun": stun})
+		body, _ := json.Marshal(map[string]any{"client_id": id, "offerer": !remote, "stun": stun})
 		return p2pSignalResult{Status: 200, Body: body}, nil
 	}
-	if in.Action != "offer" && in.Action != "answer" {
+	var read []byte
+	var write *[]byte
+	switch in.Action {
+	case "offer":
+		read = room.offer
+		if !remote {
+			write = &room.offer
+		}
+	case "answer":
+		read = room.answer
+		if remote {
+			write = &room.answer
+		}
+	case "candidate":
+		read, write = room.remoteCandidate, &room.localCandidate
+		if remote {
+			read, write = room.localCandidate, &room.remoteCandidate
+		}
+	default:
 		return p2pSignalResult{}, errorWithCode(protocol.NotFound, "unknown P2P signaling action")
-	}
-	field := &room.offer
-	if in.Action == "answer" {
-		field = &room.answer
 	}
 	switch in.Method {
 	case http.MethodGet:
-		if *field == nil {
+		if read == nil {
 			return p2pSignalResult{Status: 204}, nil
 		}
-		return p2pSignalResult{Status: 200, Body: *field}, nil
+		return p2pSignalResult{Status: 200, Body: read}, nil
 	case http.MethodPut:
-		if (in.Action == "offer") != offerer {
+		if write == nil {
 			return p2pSignalResult{}, errorWithCode(protocol.P2PWrongRole, "wrong P2P negotiation role")
+		}
+		if in.Action == "candidate" && room.answer == nil {
+			return p2pSignalResult{}, errorWithCode(protocol.P2PSignalConflict, "P2P answer not yet published")
 		}
 		var signal struct {
 			Type string `json:"type"`
@@ -281,14 +313,14 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		}
 		decoder := json.NewDecoder(bytes.NewReader(in.Body))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&signal) != nil || decoder.Decode(new(any)) != io.EOF || signal.Type != in.Action || !strings.HasPrefix(signal.SDP, "v=0") || !strings.Contains(signal.SDP, "a=candidate:") {
+		if decoder.Decode(&signal) != nil || decoder.Decode(new(any)) != io.EOF || signal.Type != in.Action || !validP2PSDP(in.Action, signal.SDP) {
 			return p2pSignalResult{}, errorWithCode(protocol.P2PInvalidSignal, "invalid P2P SDP")
 		}
 		encoded, _ := json.Marshal(signal)
-		if *field != nil && !bytes.Equal(*field, encoded) {
+		if *write != nil && !bytes.Equal(*write, encoded) {
 			return p2pSignalResult{}, errorWithCode(protocol.P2PSignalConflict, "P2P SDP already published")
 		}
-		*field = encoded
+		*write = encoded
 		return p2pSignalResult{Status: 200}, nil
 	default:
 		return p2pSignalResult{}, methodNotAllowed("GET, PUT")

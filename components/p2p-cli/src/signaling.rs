@@ -372,29 +372,40 @@ pub struct Worker {
     stop: Arc<AtomicBool>,
 }
 impl Worker {
-    pub fn start(config: Config, own: Option<String>, stop: Arc<AtomicBool>) -> Self {
+    fn spawn(task: impl FnOnce(&AtomicBool) -> SignalResult<String> + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let handle = std::thread::spawn(move || {
-            if let Some(sdp) = own {
-                publish(&config, "offer", &sdp, &flag)?;
-                fetch(&config, "answer", &flag)
-            } else {
-                fetch(&config, "offer", &flag)
-            }
-        });
         Self {
-            handle: Some(handle),
+            handle: Some(std::thread::spawn(move || task(&flag))),
             stop,
         }
     }
-    pub fn answer(config: Config, sdp: String, stop: Arc<AtomicBool>) -> Self {
-        let flag = stop.clone();
-        Self {
-            handle: Some(std::thread::spawn(move || {
-                publish(&config, "answer", &sdp, &flag).map(|_| String::new())
-            })),
-            stop,
-        }
+    pub fn start(config: Config, own: Option<String>) -> Self {
+        Self::spawn(move |stop| {
+            if let Some(sdp) = own {
+                publish(&config, "offer", &sdp, stop)?;
+                fetch(&config, "answer", stop)
+            } else {
+                fetch(&config, "offer", stop)
+            }
+        })
+    }
+    pub fn answer(config: Config, sdp: String) -> Self {
+        Self::spawn(move |stop| publish(&config, "answer", &sdp, stop).map(|_| String::new()))
+    }
+    pub fn receive_candidate(config: Config, local: Option<String>) -> Self {
+        Self::spawn(move |stop| {
+            if let Some(sdp) = local {
+                publish(&config, "candidate", &sdp, stop)?;
+            }
+            fetch(&config, "candidate", stop)
+        })
+    }
+    pub fn publish_candidate(config: Config, sdp: String) -> Self {
+        Self::spawn(move |stop| publish(&config, "candidate", &sdp, stop).map(|_| String::new()))
+    }
+    pub fn cancel(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
     pub fn result(&mut self) -> Option<SignalResult<String>> {
         if !self.handle.as_ref()?.is_finished() {

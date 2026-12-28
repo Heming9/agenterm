@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-def make_server(config, port=0, ttl=900):
+def make_server(config, port=0, ttl=900, *, public_only=False):
     mailbox = {}
     lock = threading.Lock()
     expires = time.monotonic() + ttl
@@ -35,9 +35,14 @@ def make_server(config, port=0, ttl=900):
             if time.monotonic() >= expires:
                 self.reply(410)
                 return None
-            if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + config["token"]):
+            auth = self.headers.get("Authorization", "")
+            peer = config.get("peer_token")
+            is_peer = peer is not None and hmac.compare_digest(auth, "Bearer " + peer)
+            if not is_peer and not hmac.compare_digest(auth, "Bearer " + config["token"]):
                 self.reply(401)
                 return None
+            if peer and self.path == f'/v1/{config["session"]}/candidate':
+                return "candidate-B" if is_peer == (self.command == "PUT") else "candidate-A"
             for kind in ("offer", "answer"):
                 if self.path == f'/v1/{config["session"]}/{kind}':
                     return kind
@@ -62,10 +67,17 @@ def make_server(config, port=0, ttl=900):
                     raise ValueError("invalid length")
                 self.connection.settimeout(5)
                 value = json.loads(self.rfile.read(length))
-                if set(value) != {"type", "sdp"} or value["type"] != kind or not isinstance(value["sdp"], str):
+                if set(value) != {"type", "sdp"} or value["type"] != kind.split("-")[0] or not isinstance(value["sdp"], str):
                     raise ValueError("invalid envelope")
-                if not value["sdp"].startswith("v=0") or "a=candidate:" not in value["sdp"]:
+                if kind.startswith("candidate-"):
+                    if not value["sdp"].startswith("candidate:") or " typ srflx" not in value["sdp"]:
+                        raise ValueError("not a candidate")
+                elif not value["sdp"].startswith("v=0") or "a=candidate:" not in value["sdp"]:
                     raise ValueError("not SDP")
+                elif public_only:
+                    # The loopback host addresses are on separate simulated private networks.
+                    value["sdp"] = "".join(line for line in value["sdp"].splitlines(keepends=True)
+                                           if not line.startswith("a=candidate:") or " typ srflx" in line)
                 body = json.dumps(value, separators=(",", ":")).encode()
             except (ValueError, TypeError, TimeoutError):
                 self.reply(400)

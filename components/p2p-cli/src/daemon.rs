@@ -4,6 +4,7 @@ use crate::{
     signaling::{self, Config, Worker},
     transfer::{self, Socket, Transfer},
     transfer_file::hex,
+    trickle::Trickle,
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -727,6 +728,8 @@ struct Connection {
     closing: Option<Instant>,
     stop_reply: Option<mpsc::SyncSender<Value>>,
     peer_stopped: bool,
+    trickle: Trickle,
+    ice_connected: bool,
     created: Instant,
 }
 impl Connection {
@@ -761,6 +764,8 @@ impl Connection {
             closing: None,
             stop_reply: None,
             peer_stopped: false,
+            trickle: Trickle::default(),
+            ice_connected: false,
             created: Instant::now(),
         }
     }
@@ -1071,7 +1076,17 @@ impl Connection {
     }
     fn drain(&mut self, rtc: &mut Rtc, sockets: &[Socket]) -> Result<Instant> {
         loop {
-            match rtc.poll_output()? {
+            let output = rtc.poll_output().map_err(|e| -> Box<dyn Error> {
+                if !self.ice_connected && matches!(&e, str0m::RtcError::Dtls(_)) {
+                    return Failure::new(
+                        "network_error",
+                        format!("ICE did not establish a direct path ({e})"),
+                    )
+                    .into();
+                }
+                e.into()
+            })?;
+            match output {
                 Output::Timeout(t) => return Ok(t),
                 Output::Transmit(packet) => {
                     let socket = sockets
@@ -1079,11 +1094,17 @@ impl Connection {
                         .find(|s| s.base == packet.source || s.mapped == Some(packet.source))
                         .ok_or("unknown source socket")?;
                     match socket.udp.send_to(&packet.contents, packet.destination) {
-                        Ok(_) => {}
+                        Ok(_) => self
+                            .trickle
+                            .sent(&self.config, socket.base, packet.destination),
                         Err(e) if transient_udp_error(&e) => {}
                         Err(e) => return Err(e.into()),
                     }
                 }
+                Output::Event(Event::IceConnectionStateChange(state)) if state.is_connected() => {
+                    self.ice_connected = true;
+                }
+                Output::Event(Event::Connected) => self.trickle.cancel(),
                 Output::Event(Event::PeerStats(stats)) => {
                     self.path = stats.selected_candidate_pair.map(|pair| {
                         json!({"kind":path_kind(pair.local.addr, pair.remote.addr, &self.networks), "transport":"udp", "local":pair.local.addr.to_string(), "remote":pair.remote.addr.to_string()})
@@ -1131,7 +1152,7 @@ impl Connection {
         result
     }
     fn drive_inner(&mut self) -> Result<()> {
-        let sockets = transfer::gather(&self.config, &self.shutdown)?;
+        let (mut sockets, mut extra) = transfer::gather(&self.config, &self.shutdown)?;
         from_feature_flags().install_process_default();
         let mut rtc = Rtc::builder()
             .set_stats_interval(Some(Duration::from_millis(250)))
@@ -1161,8 +1182,7 @@ impl Connection {
         } else {
             None
         };
-        let signaling_stop = Arc::new(AtomicBool::new(false));
-        let mut worker = Worker::start(self.config.clone(), own, signaling_stop.clone());
+        let mut worker = Worker::start(self.config.clone(), own);
         let mut applied = false;
         let mut buf = [0; 65536];
         loop {
@@ -1202,15 +1222,23 @@ impl Connection {
                             let answer = rtc
                                 .sdp_api()
                                 .accept_offer(SdpOffer::from_sdp_string(&sdp)?)?;
-                            worker = Worker::answer(
-                                self.config.clone(),
-                                answer.to_sdp_string(),
-                                signaling_stop.clone(),
-                            );
+                            worker = Worker::answer(self.config.clone(), answer.to_sdp_string());
                         }
                         applied = true;
-                        continue;
+                        if !offerer {
+                            continue;
+                        }
                     }
+                    // The primary offer and answer are now both published.
+                    if let Some(socket) = extra.take()
+                        && !self.ice_connected
+                    {
+                        self.trickle = Trickle::start(&self.config, socket, offerer);
+                    }
+                    continue;
+                }
+                if self.trickle.poll(&mut rtc, &mut sockets) {
+                    continue;
                 }
                 if self.state != "connected"
                     && self.created.elapsed() > Duration::from_secs(self.config.timeout_seconds)

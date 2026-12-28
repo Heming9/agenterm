@@ -19,7 +19,7 @@ import (
 // remain compatible; incompatible changes require a new API version.
 // Version 17 pairs the CMD bootstrap with a Windows CLI that can execute it.
 // The runtime constructs the remote P2P script, independently of the frontend.
-const controlVersion = "17"
+const controlVersion = "18"
 const controlVersionHeader = "X-Agenterm-Control-Version"
 
 type control interface {

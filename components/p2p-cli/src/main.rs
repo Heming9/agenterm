@@ -13,6 +13,7 @@ mod failure;
 mod signaling;
 mod transfer;
 mod transfer_file;
+mod trickle;
 
 fn main() {
     if let Err(e) = run() {

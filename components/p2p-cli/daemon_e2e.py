@@ -8,6 +8,8 @@ import math
 import os
 from pathlib import Path
 import secrets
+import select
+import struct
 import signal
 import socket
 import subprocess
@@ -190,16 +192,23 @@ def main(binary):
 
 
 @contextmanager
-def regression_connection(binary, *, delay_seconds=0, receive_limit=None, cancel_file=False):
+def regression_connection(binary, *, delay_seconds=0, receive_limit=None, cancel_file=False, nat=None):
     root = Path(tempfile.mkdtemp(prefix="p2p-cli-regression-"))
     config = dict(signal_url="http://127.0.0.1", session=secrets.token_hex(16), token=secrets.token_hex(32),
                   stun="none", bind_ip="127.0.0.1", timeout_seconds=120, register=False)
-    server = signaling_server.make_server(config)
+    if nat is not None:
+        config["peer_token"] = secrets.token_hex(32)
+    server = signaling_server.make_server(config, public_only=nat is not None)
     config["signal_url"] += f":{server.server_port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     states = {name: root / name for name in ("A", "B")}
     for name in states:
         endpoint = dict(config, client_id=name, offerer=name == "A")
+        if nat is not None:
+            peer_token = endpoint.pop("peer_token")
+            if name == "B":
+                endpoint["token"] = peer_token
+            endpoint["stun"] = "127.0.0.1:%d" % nat.stun[name].getsockname()[1]
         if name == "B" and receive_limit is not None:
             endpoint["max_bytes"] = receive_limit
         if name == "B" and cancel_file:
@@ -213,10 +222,11 @@ def regression_connection(binary, *, delay_seconds=0, receive_limit=None, cancel
         return json.loads(result.stdout) if ok else result
 
     try:
-        cli("A", "start", "--config", str(root / "A.json"))
+        first, second = ("B", "A") if nat is not None else ("A", "B")
+        cli(first, "start", "--config", str(root / f"{first}.json"))
         if delay_seconds:
             time.sleep(delay_seconds)
-        cli("B", "start", "--config", str(root / "B.json"))
+        cli(second, "start", "--config", str(root / f"{second}.json"))
         deadline = time.monotonic() + 12
         while True:
             a, b = cli("A", "status"), cli("B", "status")
@@ -315,6 +325,85 @@ def fifo_source_regressions(binary, root, states, cli):
         source.unlink()
 
 
+class OrderedNAT:
+    """Loopback model of two port-restricted NATs, one sensitive to probe order.
+
+    An outbound mapping is stable for each internal UDP socket. A packet sent
+    from the wrong end first blocks the new outside mapping until it is replaced.
+    """
+    def __init__(self, first):
+        self.first = first
+        self.stun = {name: self.bind() for name in ("A", "B")}
+        self.public = {}
+        self.owner = {}
+        self.opened = set()
+        self.leader = {}
+        self.admitted = {}
+        self.delivered = set()
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.run, daemon=True)
+
+    @staticmethod
+    def bind():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        return sock
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.worker.join()
+        for sock in [*self.stun.values(), *self.public.values()]:
+            sock.close()
+
+    def run(self):
+        servers = {sock: name for name, sock in self.stun.items()}
+        while not self.stop.is_set():
+            for sock in select.select([*servers, *self.owner], [], [], .05)[0]:
+                data, addr = sock.recvfrom(65535)
+                if sock in servers:
+                    # RFC 5389 Binding Success Response with XOR-MAPPED-ADDRESS.
+                    if addr not in self.public:
+                        mapped = self.public[addr] = self.bind()
+                        self.owner[mapped] = servers[sock], addr
+                    port = self.public[addr].getsockname()[1]
+                    attr = struct.pack("!HHHHI", 0x20, 8, 1, port ^ 0x2112, 0x7f000001 ^ 0x2112a442)
+                    sock.sendto(b"\x01\x01\x00\x0c" + data[4:20] + attr, addr)
+                    continue
+                source = self.public.get(addr)
+                if source is None or self.owner[source][0] == self.owner[sock][0]:
+                    continue
+                pair = frozenset((source, sock))
+                self.opened.add((source, sock))
+                sender = self.owner[source][0]
+                self.admitted.setdefault(source, sender)
+                self.admitted.setdefault(sock, sender)
+                if self.leader.setdefault(pair, sender) != self.first:
+                    continue
+                if self.admitted[source] != self.first or self.admitted[sock] != self.first:
+                    continue
+                if (sock, source) in self.opened:
+                    source.sendto(data, self.owner[sock][1])
+                    self.delivered.add(pair)
+
+
+def ordered_nat(binary):
+    for first in ("A", "B"):
+        with OrderedNAT(first) as nat, regression_connection(binary, nat=nat) as (root, _, cli):
+            source = root / "source"
+            source.write_bytes(os.urandom(4097))
+            for i, j in (("A", "B"), ("B", "A")):
+                dest = root / f"{j}-received"
+                result = cli(i, "cp", f"{i}:{source}", f"{j}:{dest}")
+                assert result["sha256"] == checksum(source) == checksum(dest)
+                source = dest
+        assert nat.delivered and all(nat.leader[pair] == first for pair in nat.delivered)
+        print(f"direct copies passed when {first} must probe first", flush=True)
+
+
 def delayed_start(binary):
     with regression_connection(binary, delay_seconds=45) as (root, states, cli):
         source, destination = root / "source", root / "received"
@@ -402,4 +491,5 @@ if __name__ == "__main__":
     if not args.delayed_only:
         main(binary)
         transfer_regressions(binary)
+        ordered_nat(binary)
     delayed_start(binary)

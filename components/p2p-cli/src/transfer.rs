@@ -31,7 +31,7 @@ pub(crate) struct Socket {
 pub(crate) fn gather(
     config: &Config,
     canceled: &AtomicBool,
-) -> Result<Vec<Socket>, Box<dyn Error>> {
+) -> Result<(Vec<Socket>, Option<Socket>), Box<dyn Error>> {
     let mut ips = Vec::new();
     if let Some(ip) = config.bind_ip {
         ips.push(ip);
@@ -78,11 +78,25 @@ pub(crate) fn gather(
             mapped: None,
         });
     }
+    // Keep one independent mapping for checks in the opposite direction.
+    // Bind it on the default route and discover both ports in parallel.
+    let mut extra = None;
     let deadline = Instant::now() + Duration::from_secs(5.min(config.timeout_seconds));
     if let Some(server) = stun {
+        if let Some(primary) = sockets.first()
+            && let Ok(udp) = UdpSocket::bind((primary.base.ip(), 0))
+            && let Ok(base) = udp.local_addr()
+        {
+            extra = Some(Socket {
+                udp,
+                base,
+                mapped: None,
+            });
+        }
         std::thread::scope(|scope| {
             let jobs: Vec<_> = sockets
                 .iter_mut()
+                .chain(extra.iter_mut())
                 .map(|socket| {
                     scope.spawn(move || {
                         socket.mapped = super::stun_address_until(&socket.udp, server, || {
@@ -107,7 +121,12 @@ pub(crate) fn gather(
     if sockets.is_empty() {
         return Err(Failure::new("network_error", "no usable IPv4 interfaces").into());
     }
-    Ok(sockets)
+    let extra = extra.filter(|s| {
+        s.mapped.is_some()
+            && !sockets.iter().any(|other| other.mapped == s.mapped)
+            && s.udp.set_nonblocking(true).is_ok()
+    });
+    Ok((sockets, extra))
 }
 
 #[derive(PartialEq)]
