@@ -23,7 +23,9 @@ Read the full block into the conversation context. The private header above the 
 
 Hide the control credential by default. When the user explicitly asks for it, provide the exact `control_token` separately. Never include it in a device invitation, even when resending one.
 
-Show the complete invitation below the divider, translating only its natural-language prose. Do not paraphrase, summarize, add, omit, or reorder content. Preserve code blocks and copy commands, URLs, device tokens, and short codes verbatim. Show each original URL as visible text, not as a Markdown link label. Show the deadline in the user's time zone when known or in UTC otherwise, and label the zone.
+The final reply to a creation request must include the complete invitation below the divider. Repeat it in full even if a progress message already showed it or the connection check timed out or failed. Put any connection status after the invitation.
+
+Translate only the invitation’s natural-language prose. Do not paraphrase, summarize, add, omit, or reorder content. Preserve code blocks and copy commands, URLs, device tokens, and short codes verbatim. Show each original URL as visible text, not as a Markdown link label. Show the deadline in the user's time zone when known or in UTC otherwise, and label the zone.
 
 Use each optional `create_client` parameter's default unless the user explicitly requests a different value; when no settings are specified, call it with an empty object. The invitation lifetime defaults to 900 seconds (15 minutes). A server can change this default with [`-default-invitation-timeout`](deployment.md#startup-options). Set `multi_device: true` to allow simultaneous devices. A single-device invitation uses a short-code link when enabled. See the [invitation and short-code rules](usage.md#invitation-lifetime-and-short-codes) for reuse and redemption. The browser link also serves the installer with the `.sh` or `.ps1` suffix. `connection_mode` defaults to the empty string and lets the recipient choose a mode during local authorization. Set it to `"temporary"` to allow only temporary authorization or denial.
 
