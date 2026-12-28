@@ -47,7 +47,7 @@ p2p-cli stop
 }
 ```
 
-组件向 `/v1/{session}/register` 注册，从响应获取自己的客户端 ID、协商角色与 STUN 配置。两端凭据不同；只有指定的一端能写 offer，另一端能写 answer。SDP 写入幂等、不可覆盖，每条上限 128 KiB。协商角色与文件方向独立。
+组件向 `/v1/{session}/register` 注册，从响应获取自己的客户端 ID、协商角色与 STUN 配置。两端凭据不同；只有指定的一端能写 offer，另一端能写 answer。SDP 写入幂等、不可覆盖，每条上限 128 KiB。服务端按受助端平台分配角色。macOS 和 Linux 受助端先发送 offer，Windows 受助端发送 answer。这样在 Windows 与 Unix 互连时，Windows 始终发送 answer。协商角色与文件方向独立。
 
 只接受 HTTPS，测试时仅对回环地址允许 HTTP，不跟随重定向。ICE 对本机地址的优先级高于 STUN 公网映射地址；同一局域网的地址能够互通时优先使用本机地址，最终选择仍取决于连通性和 ICE 协商。连接建立后文件复制和保活直接走 DataChannel；Server 不参与文件数据传输。当前支持 IPv4，候选收集最多等待约五秒；IPv6、目录复制、断点续传和网络切换后自动重连尚未实现。
 

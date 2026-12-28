@@ -235,6 +235,12 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 	if status, err := s.authorize(in.Identity.request(), valid); err != nil {
 		return p2pSignalResult{}, authControlError(status, err)
 	}
+	// The CLI registers before the Agent. Let it prepare the offer early on
+	// Unix. In mixed-platform sessions keep Windows on the answering side:
+	// a Windows offer can time out during the cross-network DTLS handshake.
+	// Both directions of file transfer are available to either role.
+	clientOffers := room.client.info.Environment.Platform != "windows"
+	offerer := remote == clientOffers
 	if in.Action == "register" {
 		if in.Method != http.MethodPost {
 			return p2pSignalResult{}, methodNotAllowed("POST")
@@ -249,7 +255,7 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		if stun == "" {
 			stun = "stun.l.google.com:19302"
 		}
-		body, _ := json.Marshal(map[string]any{"client_id": id, "offerer": !remote, "stun": stun})
+		body, _ := json.Marshal(map[string]any{"client_id": id, "offerer": offerer, "stun": stun})
 		return p2pSignalResult{Status: 200, Body: body}, nil
 	}
 	if in.Action != "offer" && in.Action != "answer" {
@@ -266,7 +272,7 @@ func (s *runtimeState) p2pSignal(_ context.Context, in p2pSignalInput) (p2pSigna
 		}
 		return p2pSignalResult{Status: 200, Body: *field}, nil
 	case http.MethodPut:
-		if (in.Action == "offer" && remote) || (in.Action == "answer" && !remote) {
+		if (in.Action == "offer") != offerer {
 			return p2pSignalResult{}, errorWithCode(protocol.P2PWrongRole, "wrong P2P negotiation role")
 		}
 		var signal struct {

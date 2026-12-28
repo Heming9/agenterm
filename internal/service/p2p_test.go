@@ -20,12 +20,15 @@ import (
 )
 
 func p2pTestAssets(t *testing.T) string {
+	return p2pTestAssetsFor(t, "linux")
+}
+func p2pTestAssetsFor(t *testing.T, platform string) string {
 	t.Helper()
 	directory := t.TempDir()
 	data := []byte("test archive: tests that execute scripts supply a real component")
-	name, _ := p2p.Filename("linux", "amd64")
+	name, _ := p2p.Filename(platform, "amd64")
 	hash := sha256.Sum256(data)
-	manifest := p2p.Manifest{Version: "test-1", Artifacts: []p2p.Artifact{{Platform: "linux", Arch: "amd64", File: name, SHA256: hex.EncodeToString(hash[:])}}}
+	manifest := p2p.Manifest{Version: "test-1", Artifacts: []p2p.Artifact{{Platform: platform, Arch: "amd64", File: name, SHA256: hex.EncodeToString(hash[:])}}}
 	encoded, _ := json.Marshal(manifest)
 	if err := os.WriteFile(filepath.Join(directory, name), data, 0600); err != nil {
 		t.Fatal(err)
@@ -166,17 +169,48 @@ func TestP2PStartWaitsForRegistrationAndReusesRoom(t *testing.T) {
 	}
 }
 func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
-	p2pTestAssets(t)
+	for _, platform := range []string{"linux", "darwin", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			testP2PSignaling(t, platform)
+		})
+	}
+}
+
+func testP2PSignaling(t *testing.T, platform string) {
+	p2pTestAssetsFor(t, platform)
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)
 	ws, id := h.connect(t, token, "signals")
-	setP2PTestArch(h, id)
+	h.s.mu.Lock()
+	h.s.clients[id].info.Environment.Platform = platform
+	h.s.clients[id].info.Environment.Arch = "amd64"
+	h.s.mu.Unlock()
 	go serveTestDevice(ws, "signals", nil, nil)
 	result := h.call(t, token, "p2p_transfer_start", map[string]any{}, false).(map[string]any)
 	h.s.mu.Lock()
 	room := h.s.p2pRooms[result["connection_id"].(string)]
 	local, remote, session := room.localToken, room.remoteToken, room.id
 	h.s.mu.Unlock()
+	offerer, answerer := remote, local
+	if platform == "windows" {
+		offerer, answerer = local, remote
+	}
+	for _, credential := range []string{local, remote} {
+		r, _ := http.NewRequest("POST", h.ts.URL+"/agenterm/p2p/v1/"+session+"/register", strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+credential)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var registration struct {
+			Offerer *bool `json:"offerer"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&registration)
+		resp.Body.Close()
+		if err != nil || registration.Offerer == nil || *registration.Offerer != (credential == offerer) {
+			t.Fatalf("incorrect role for platform %s", platform)
+		}
+	}
 	request := func(method, action, credential, body string) (int, http.Header) {
 		t.Helper()
 		r, _ := http.NewRequest(method, h.ts.URL+"/agenterm/p2p/v1/"+session+"/"+action, strings.NewReader(body))
@@ -190,6 +224,7 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 		return response.StatusCode, response.Header
 	}
 	body := `{"type":"offer","sdp":"v=0\r\na=candidate:1 1 udp 1 127.0.0.1 1 typ host\r\n"}`
+	answer := strings.Replace(body, "offer", "answer", 1)
 	for _, check := range []struct {
 		method, action, credential, body string
 		status                           int
@@ -198,16 +233,18 @@ func TestP2PSignalingIsolationRolesAndImmutableSDP(t *testing.T) {
 		{"GET", "offer", "wrong", "", 401, protocol.Unauthorized, ""},
 		{"GET", "offer", result["local_client_id"].(string), "", 401, protocol.Unauthorized, ""},
 		{"GET", "offer", strings.TrimPrefix(result["local_client_id"].(string), "agent-"), "", 401, protocol.Unauthorized, ""},
-		{"GET", "offer", local, "", 204, "", ""},
-		{"GET", "register", local, "", 405, protocol.MethodNotAllowed, "POST"},
-		{"POST", "offer", local, "", 405, protocol.MethodNotAllowed, "GET, PUT"},
-		{"PUT", "offer", remote, body, 403, protocol.P2PWrongRole, ""},
-		{"PUT", "offer", local, body + "{}", 400, protocol.P2PInvalidSignal, ""},
-		{"PUT", "offer", local, body, 200, "", ""},
-		{"PUT", "offer", local, body, 200, "", ""},
-		{"PUT", "offer", local, strings.ReplaceAll(body, "127.0.0.1", "127.0.0.2"), 409, protocol.P2PSignalConflict, ""},
-		{"GET", "offer", remote, "", 200, "", ""},
-		{"PUT", "offer", local, strings.Repeat("x", 128<<10+1), 413, protocol.PayloadTooLarge, ""},
+		{"GET", "offer", offerer, "", 204, "", ""},
+		{"GET", "register", offerer, "", 405, protocol.MethodNotAllowed, "POST"},
+		{"POST", "offer", offerer, "", 405, protocol.MethodNotAllowed, "GET, PUT"},
+		{"PUT", "offer", answerer, body, 403, protocol.P2PWrongRole, ""},
+		{"PUT", "offer", offerer, body + "{}", 400, protocol.P2PInvalidSignal, ""},
+		{"PUT", "offer", offerer, body, 200, "", ""},
+		{"PUT", "offer", offerer, body, 200, "", ""},
+		{"PUT", "offer", offerer, strings.ReplaceAll(body, "127.0.0.1", "127.0.0.2"), 409, protocol.P2PSignalConflict, ""},
+		{"GET", "offer", answerer, "", 200, "", ""},
+		{"PUT", "answer", offerer, answer, 403, protocol.P2PWrongRole, ""},
+		{"PUT", "answer", answerer, answer, 200, "", ""},
+		{"PUT", "offer", offerer, strings.Repeat("x", 128<<10+1), 413, protocol.PayloadTooLarge, ""},
 	} {
 		status, header := request(check.method, check.action, check.credential, check.body)
 		if status != check.status || header.Get(protocol.ErrorCodeHeader) != check.code || header.Get("Allow") != check.allow {
