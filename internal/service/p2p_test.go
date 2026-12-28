@@ -157,7 +157,7 @@ func TestP2PStartWaitsForRegistrationAndReusesRoom(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("MCP waited for the local peer / ICE")
 	}
-	if first["state"] != "waiting_for_agent" || !strings.Contains(first["shell_script"].(string), "p2p-cli") || !strings.Contains(first["powershell_script"].(string), "p2p-cli") {
+	if first["state"] != "waiting_for_agent" || !strings.Contains(first["shell_script"].(string), "p2p-cli") || !strings.Contains(first["cmd_script"].(string), "p2p-cli") {
 		t.Fatal(first)
 	}
 	second := h.call(t, token, "p2p_transfer_start", map[string]any{"client_id": id}, false).(map[string]any)

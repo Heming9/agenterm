@@ -371,6 +371,8 @@ struct Process {
     finished: bool,
     #[cfg(windows)]
     job: Option<crate::terminal::Job>,
+    #[cfg(windows)]
+    _workspace: TemporaryWorkspace,
 }
 
 impl Process {
@@ -392,30 +394,39 @@ impl Process {
             command
         };
         #[cfg(windows)]
+        let workspace = TemporaryWorkspace::create(directory.unwrap_or(&std::env::temp_dir()))?;
+        #[cfg(windows)]
         let mut command = {
             use std::os::windows::process::CommandExt;
-            let mut command = Command::new("powershell.exe");
-            // A client launched from pwsh inherits PowerShell 7's module path.
-            // Let Windows PowerShell rebuild its own default module search
-            // path, otherwise even Get-FileHash can fail to auto-load. This
-            // changes only the bootstrap child, for both start and stop.
-            command.env_remove("PSModulePath");
-            // Feed the script after assigning PowerShell to the Job. This
-            // keeps native children contained even when cancellation races
-            // with startup and avoids Windows command-line size limits.
+            fs::write(workspace.0.join("bootstrap.cmd"), script)?;
+            // Keep credentials out of the environment, command line and batch
+            // parser. The workspace guard removes the input on cancellation too.
+            if let Some(config) = config {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let bytes = STANDARD.decode(config).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid P2P config encoding")
+                })?;
+                fs::write(workspace.0.join("config.json"), bytes)?;
+            }
+            let shell = crate::terminal::system_executable("cmd.exe").map_err(io::Error::other)?;
+            let mut command = Command::new(shell);
             command
-                .args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))))",
-                ])
+                .env(
+                    "AGENTERM_BOOTSTRAP",
+                    shell_path(&workspace.0.join("bootstrap.cmd")),
+                )
+                .env_remove("CD")
+                .env_remove("ERRORLEVEL")
+                .args(["/d", "/q", "/e:on", "/v:off", "/c"])
+                // SET /P waits for the Job assignment. A closed pipe never
+                // starts the client-supplied batch file.
+                .raw_arg(r#"set /p AGENTERM_READY=&&"%AGENTERM_BOOTSTRAP%""#)
                 .stdin(Stdio::piped())
                 .creation_flags(0x08000000); // CREATE_NO_WINDOW
             command
         };
         command.stdout(stdout).stderr(stderr).env_remove(CONFIG);
+        #[cfg(unix)]
         if let Some(config) = config {
             command.env(CONFIG, config);
         }
@@ -439,7 +450,6 @@ impl Process {
         let mut child = command.spawn()?;
         #[cfg(windows)]
         {
-            use base64::{Engine, engine::general_purpose::STANDARD};
             use std::io::Write;
 
             let job = match crate::terminal::Job::assign(&child) {
@@ -450,17 +460,14 @@ impl Process {
                     return Err(io::Error::other(error));
                 }
             };
-            if let Some(mut stdin) = child.stdin.take() {
-                let script = STANDARD.encode(script);
-                thread::spawn(move || {
-                    let _ = stdin.write_all(script.as_bytes());
-                });
-            }
-            Ok(Self {
+            let mut process = Self {
                 child,
                 finished: false,
                 job: Some(job),
-            })
+                _workspace: workspace,
+            };
+            process.child.stdin.take().unwrap().write_all(b"1\r\n")?;
+            Ok(process)
         }
         #[cfg(unix)]
         Ok(Self {
@@ -532,13 +539,13 @@ mod diagnostic_tests {
         let encoded = STANDARD.encode(config);
         let mut capture = Capture::new(&encoded);
         capture.push(b"AGENTERM_P2P_STAGE=verify_");
-        capture.push(b"binary\nGet-FileHash failed: private-");
+        capture.push(b"binary\ncertutil failed: private-");
         capture.push(b"token\n");
         capture.push(encoded.as_bytes());
         let result = capture.finish(1, "failed private-token".into());
         assert_eq!(result.stage, "verify_binary");
         assert_eq!(result.exit_code, Some(1));
-        assert!(result.output_tail.contains("Get-FileHash failed"));
+        assert!(result.output_tail.contains("certutil failed"));
         assert!(!result.output_tail.contains("private-token"));
         assert!(!result.output_tail.contains(&encoded));
         assert!(!result.message.contains("private-token"));
@@ -565,57 +572,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn powershell_bootstrap_loads_its_own_builtin_modules() {
-        let parent_modules = std::env::var_os("PSModulePath");
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$null = Get-FileHash -LiteralPath ([IO.Path]::Combine($PSHOME, 'powershell.exe')) -Algorithm SHA256
-foreach ($name in @('Get-FileHash', 'Expand-Archive', 'Get-ExecutionPolicy')) {
-    $module = (Get-Command $name -ErrorAction Stop).Module.Path
-    if (-not $module.StartsWith($PSHOME, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Wrong module for $name : $module"
-    }
-}
-[Console]::Out.Write('BUILTIN_MODULES_OK')
-"#;
-        let mut process =
-            Process::spawn(script, None, Stdio::piped(), Stdio::piped(), None).unwrap();
+    fn cmd_bootstrap_scopes_config_to_private_workspace() {
+        let mut process = Process::spawn(
+            "@if defined AGENTERM_P2P_CONFIG_B64 exit /b 1\r\n@type \"%~dp0config.json\"\r\n",
+            Some("dGVzdA=="),
+            Stdio::piped(),
+            Stdio::piped(),
+            None,
+        )
+        .unwrap();
+        let path = process._workspace.0.clone();
         let deadline = Instant::now() + Duration::from_secs(15);
         while process.running().unwrap() {
-            assert!(
-                Instant::now() < deadline,
-                "PowerShell module loading timed out"
-            );
+            assert!(Instant::now() < deadline, "CMD bootstrap timed out");
             thread::sleep(POLL);
         }
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
+        let mut output = String::new();
         process
             .child
             .stdout
             .take()
             .unwrap()
-            .read_to_end(&mut stdout)
+            .read_to_string(&mut output)
             .unwrap();
-        process
-            .child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_end(&mut stderr)
-            .unwrap();
-        assert!(
-            process.finish().unwrap().success(),
-            "{}",
-            String::from_utf8_lossy(&stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&stdout), "BUILTIN_MODULES_OK");
-        assert_eq!(std::env::var_os("PSModulePath"), parent_modules);
+        assert!(process.finish().unwrap().success());
+        drop(process);
+        assert!(!path.exists());
+        assert_eq!(output, "test");
     }
 
     #[test]
-    fn powershell_paths_preserve_disk_unc_and_other_prefixes() {
+    fn shell_paths_preserve_disk_unc_and_other_prefixes() {
         for (input, expected) in [
             (
                 r"\\?\C:\cache\路径 with spaces",
@@ -636,7 +623,7 @@ foreach ($name in @('Get-FileHash', 'Expand-Archive', 'Get-ExecutionPolicy')) {
     }
 
     #[test]
-    fn powershell_can_use_canonicalized_temporary_workspace() {
+    fn cmd_can_use_canonicalized_temporary_workspace() {
         let temporary = TemporaryWorkspace::create(&std::env::temp_dir()).unwrap();
         let directory = temporary.0.join("P2P 路径 ' $ space");
         fs::create_dir(&directory).unwrap();
@@ -645,12 +632,13 @@ foreach ($name in @('Get-FileHash', 'Expand-Archive', 'Get-ExecutionPolicy')) {
         assert!(canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"));
         for action in ["start", "stop"] {
             let script = format!(
-                r#"$ErrorActionPreference = 'Stop'
-$cache = Join-Path $env:LOCALAPPDATA 'agenterm\p2p-cli'
-$state = Join-Path $env:P2P_CLI_STATE_DIR '{action}.txt'
-New-Item -ItemType Directory -Force -Path $cache, $env:P2P_CLI_STATE_DIR | Out-Null
-[IO.File]::WriteAllText((Join-Path $cache '{action}.txt'), '{action}')
-[IO.File]::WriteAllText($state, '{action}')
+                r#"@echo off
+setlocal DisableDelayedExpansion
+if not exist "%LOCALAPPDATA%\agenterm\p2p-cli\" mkdir "%LOCALAPPDATA%\agenterm\p2p-cli"
+if not exist "%P2P_CLI_STATE_DIR%\" mkdir "%P2P_CLI_STATE_DIR%"
+>"%LOCALAPPDATA%\agenterm\p2p-cli\{action}.txt" echo {action}
+>"%P2P_CLI_STATE_DIR%\{action}.txt" echo {action}
+exit /b 0
 "#
             );
             let mut process = Process::spawn(
@@ -663,7 +651,7 @@ New-Item -ItemType Directory -Force -Path $cache, $env:P2P_CLI_STATE_DIR | Out-N
             .unwrap();
             let deadline = Instant::now() + Duration::from_secs(15);
             while process.running().unwrap() {
-                assert!(Instant::now() < deadline, "PowerShell bootstrap timed out");
+                assert!(Instant::now() < deadline, "CMD bootstrap timed out");
                 thread::sleep(POLL);
             }
             let mut stderr = Vec::new();
@@ -681,7 +669,9 @@ New-Item -ItemType Directory -Force -Path $cache, $env:P2P_CLI_STATE_DIR | Out-N
             );
             for folder in [directory.join("agenterm/p2p-cli"), directory.join("state")] {
                 assert_eq!(
-                    fs::read_to_string(folder.join(format!("{action}.txt"))).unwrap(),
+                    fs::read_to_string(folder.join(format!("{action}.txt")))
+                        .unwrap()
+                        .trim(),
                     action
                 );
             }

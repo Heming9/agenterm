@@ -246,7 +246,7 @@ class ReleaseTests(unittest.TestCase):
             for name in release.assets(component):
                 (directory / name).write_text("new bytes: " + name)
         for name in ["agenterm-server-windows-amd64.exe", "agenterm-server-windows-arm64.exe",
-                     "install.sh", "install.ps1", "SHA256SUMS", "components.tar.xz", "components.zip",
+                     "install.sh", "install.cmd", "SHA256SUMS", "components.tar.xz", "components.zip",
                      "agenterm-client-cli-linux-amd64.tar.xz", "agenterm-client-cli-macos-arm64.tar.gz",
                      "agenterm-client-cli-windows-amd64.zip", "agenterm-client-gui-macos-arm64",
                      "agenterm-client-gui-windows-amd64.exe", "agenterm-client-gui-macos-arm64.zip",
@@ -282,7 +282,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(list(directory.iterdir())), 11)
         self.assertEqual(set(hashes), set(release.assets("cli")))
         release.verify(directory, list(hashes), hashes)
-        for name in ["install.sh", "install.ps1", "SHA256SUMS", release.REUSED_DIGESTS]:
+        for name in ["install.sh", "install.cmd", "SHA256SUMS", release.REUSED_DIGESTS]:
             self.assertFalse((directory / name).exists())
         (directory / release.assets("cli")[0]).write_text("changed after reuse")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):

@@ -97,7 +97,7 @@ jobs:
         if: matrix.platform == 'windows' && matrix.arch == 'arm64'
         shell: bash
         run: |
-          go test ./internal/p2p -run '^TestP2PBootstrapPowerShell' -count=1 -timeout=3m
+          go test ./internal/p2p -run '^TestP2PBootstrapCMD' -count=1 -timeout=3m
       - name: Install Linux static-link tools
         if: matrix.platform == 'linux' && steps.reuse.outputs.usable != 'true'
         run: |

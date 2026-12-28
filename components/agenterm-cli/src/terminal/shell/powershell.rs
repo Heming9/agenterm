@@ -1,7 +1,27 @@
 use super::{Command, Path, Result, write_script};
+use std::path::PathBuf;
 
-pub(super) fn executable() -> String {
-    std::env::var("AGENTERM_POWERSHELL").unwrap_or_else(|_| "powershell.exe".into())
+// Discover an explicit override or a program on the client's PATH without
+// executing it. Resolve before applying a remote session's cwd or environment.
+pub(super) fn executable() -> Option<PathBuf> {
+    let mut program = PathBuf::from(
+        std::env::var_os("AGENTERM_POWERSHELL").unwrap_or_else(|| "powershell.exe".into()),
+    );
+    program.file_name()?;
+    if program.extension().is_none() {
+        program.set_extension("exe");
+    }
+    if !program.extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    if program.components().count() > 1 {
+        let path = std::path::absolute(program).ok()?;
+        return path.is_file().then_some(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(&program))
+        .find(|path| path.is_file())
 }
 
 fn quote(s: &str) -> String {

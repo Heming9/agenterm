@@ -72,6 +72,12 @@ func newFixture(t *testing.T, tls bool, mode string) *fixture {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
+		if runtime.GOOS == "windows" && r.Header.Get(protocol.DefaultShellHeader) != "cmd" {
+			t.Error("Windows must default to CMD")
+		}
+		if mode == "cmd-only" && r.Header.Get(protocol.SupportedShellsHeader) != "cmd" {
+			t.Error("PowerShell advertised despite missing executable")
+		}
 		if r.Header.Get(protocol.P2PCapabilityHeader) != "1" {
 			t.Error("client did not advertise P2P support")
 		}
@@ -113,6 +119,9 @@ func newFixture(t *testing.T, tls bool, mode string) *fixture {
 	f.command = exec.Command(binary, args...)
 	home := t.TempDir()
 	f.command.Env = append(os.Environ(), "AGENTERM_SKIP_LINK_REGISTRATION=1", "HOME="+home, "USERPROFILE="+home, "AGENTERM_LANG=zh-CN", "NO_COLOR=1", "SHELL=/bin/sh")
+	if mode == "cmd-only" {
+		f.command.Env = append(f.command.Env, "PATH="+filepath.Join(os.Getenv("SystemRoot"), "System32"), "AGENTERM_POWERSHELL=powershell.exe")
+	}
 	if tls {
 		path := filepath.Join(home, "ca.pem")
 		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
@@ -213,17 +222,17 @@ func TestRustCLIProtocol(t *testing.T) {
 			if missing.ErrorCode != protocol.SessionNotFound || missing.Error == "" || len(missing.Data) != 0 {
 				t.Fatalf("terminal RPC did not return a typed reason: %+v", missing)
 			}
-			first := f.call("execute", map[string]any{"command": shell("export PROTOTYPE=kept; printf '你好\\n'", "$env:PROTOTYPE='kept'; Write-Output '你好'"), "setup": map[string]any{"session_id": "persistent"}})
+			first := f.call("execute", map[string]any{"command": shell("export PROTOTYPE=kept; printf '你好\\n'", "set PROTOTYPE=kept\necho 你好"), "setup": map[string]any{"session_id": "persistent"}})
 			if !pong || first["status"] != "idle" || !strings.Contains(first["output"].(string), "你好") {
 				t.Fatalf("first=%v pong=%v", first, pong)
 			}
-			second := f.call("execute", map[string]any{"command": shell("printf '%s' \"$PROTOTYPE\"; false", "Write-Output $env:PROTOTYPE; cmd /c exit 1"), "session_id": "persistent"})
+			second := f.call("execute", map[string]any{"command": shell("printf '%s' \"$PROTOTYPE\"; false", "echo %PROTOTYPE%\nexit /b 1"), "session_id": "persistent"})
 			if second["exit_code"] != float64(1) || !strings.Contains(second["output"].(string), "kept") {
 				t.Fatal(second)
 			}
-			interactive := f.call("execute", map[string]any{"command": shell("read answer; printf 'answer:%s' \"$answer\"", "$answer=Read-Host; Write-Output ('answer:'+$answer)"), "wait_ms": 0})
+			interactive := f.call("execute", map[string]any{"command": shell("read answer; printf 'answer:%s' \"$answer\"", "set /p answer=\necho answer:%answer%"), "wait_ms": 0})
 			id := interactive["session_id"].(string)
-			f.call("control", map[string]any{"session_id": id, "action": "input", "input": "yes\n"})
+			f.call("control", map[string]any{"session_id": id, "action": "input", "input": shell("yes\n", "yes\r\n")})
 			var output string
 			cursor := float64(0)
 			deadline := time.Now().Add(3 * time.Second)
@@ -251,11 +260,11 @@ func TestRustCLIProtocol(t *testing.T) {
 			if f.resumes.Load() != 1 {
 				t.Fatal("missing resume credential")
 			}
-			third := f.call("execute", map[string]any{"command": shell("printf '%s' \"$PROTOTYPE\"", "Write-Output $env:PROTOTYPE"), "session_id": "persistent"})
+			third := f.call("execute", map[string]any{"command": shell("printf '%s' \"$PROTOTYPE\"", "echo %PROTOTYPE%"), "session_id": "persistent"})
 			if !strings.Contains(third["output"].(string), "kept") {
 				t.Fatal(third)
 			}
-			quick := f.call("execute", map[string]any{"command": shell("printf quick", "Write-Output quick")})
+			quick := f.call("execute", map[string]any{"command": shell("printf quick", "echo quick")})
 			if quick["status"] != "closed" || quick["session_id"] != nil || quick["exit_code"] != float64(0) {
 				t.Fatal(quick)
 			}
@@ -288,7 +297,7 @@ func TestRustCLIProtocolLinks(t *testing.T) {
 				f := newFixture(t, tls, mode)
 				command := "printf 'protocol-link-ok'"
 				if runtime.GOOS == "windows" {
-					command = "Write-Output 'protocol-link-ok'"
+					command = "echo protocol-link-ok"
 				}
 				result := f.call("execute", map[string]any{"command": command, "wait_ms": 5000})
 				if !strings.Contains(result["output"].(string), "protocol-link-ok") {
@@ -296,5 +305,20 @@ func TestRustCLIProtocolLinks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRustCLIWindowsWithoutPowerShell(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only")
+	}
+	f := newFixture(t, false, "cmd-only")
+	failed := f.request("execute", map[string]any{"command": "echo never", "setup": map[string]any{"shell": "powershell"}})
+	if failed.ErrorCode != protocol.CapabilityUnsupported {
+		t.Fatalf("PowerShell must not silently fall back to CMD: %+v", failed)
+	}
+	result := f.call("execute", map[string]any{"command": "set MSG=你好\necho %MSG%"})
+	if result["status"] != "closed" || result["exit_code"] != float64(0) || strings.TrimSpace(result["output"].(string)) != "你好" {
+		t.Fatalf("default CMD failed without PowerShell: %v", result)
 	}
 }

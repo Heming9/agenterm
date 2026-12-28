@@ -29,8 +29,7 @@ type configuration struct {
 	Web               map[string]string
 	Terminal          map[string]string
 	Installer         map[string]struct {
-		ANSI       string
-		PowerShell string
+		ANSI string
 	}
 }
 
@@ -71,13 +70,10 @@ func WebCSS() string {
 }
 
 // InstallerColor returns the console-native value for a theme role.
-func InstallerColor(role string, powershell bool) string {
+func InstallerColor(role string) string {
 	color, ok := palette.Installer[role]
 	if !ok {
 		panic("missing installer color: " + role)
-	}
-	if powershell {
-		return color.PowerShell
 	}
 	return color.ANSI
 }

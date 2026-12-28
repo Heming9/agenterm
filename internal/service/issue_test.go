@@ -62,7 +62,7 @@ func TestCreateClientInvitationTimeout(t *testing.T) {
 			}
 			if !isMulti(tc.args) {
 				code := displayShortCode(t, created["display_text"].(string))
-				for _, suffix := range []string{"", ".sh", ".ps1"} {
+				for _, suffix := range []string{"", ".sh", ".cmd"} {
 					w := httptest.NewRecorder()
 					h.s.installWrapper(installerTestTag).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+code+suffix, nil))
 					if w.Code != http.StatusUnauthorized {
@@ -175,8 +175,8 @@ func TestCreateClientDisplayText(t *testing.T) {
 		t.Fatalf("unexpected validity footer: %s", display)
 	}
 	sections := strings.Split(display, "\n\n")
-	shell, powershell := installCommands(token, code)
-	if len(sections) != 7 || sections[0] != "Windows one-click connection command:\n```\n"+powershell+"\n```" ||
+	shell, windows := installCommands(token, code)
+	if len(sections) != 7 || sections[0] != "Windows one-click connection command (CMD):\n```\n"+windows+"\n```" ||
 		sections[1] != "macOS / Linux one-click connection command:\n```\n"+shell+"\n```" || sections[2] != tokenBlock ||
 		sections[3] != "Browser invitation link:\nAgenterm invites you to a remote assistance session (open the invitation link in a computer browser): "+browserInvitationURL(token, code) {
 		t.Fatalf("incorrect connection instructions order or line breaks: %s", display)
@@ -185,7 +185,7 @@ func TestCreateClientDisplayText(t *testing.T) {
 		t.Fatalf("unexpected formatting or multi-device notice: %s", display)
 	}
 	decoded, _ := protocol.Decode(token)
-	for suffix, command := range map[string]string{".sh": shell, ".ps1": powershell} {
+	for suffix, command := range map[string]string{".sh": shell, ".cmd": windows} {
 		if !strings.Contains(command, "https://example.com/agenterm/c/"+code+suffix) || strings.Contains(command, decoded.Secret) || strings.Contains(command, "Agenterm_") || strings.Contains(command, "/downloads/") {
 			t.Fatalf("invalid %s command in display: %s", suffix, command)
 		}
@@ -207,9 +207,10 @@ func TestInstallCommandsForPublicHost(t *testing.T) {
 	if want := "curl -fL " + base + ".sh|sh"; shell != want {
 		t.Fatalf("shell command = %q, want %q", shell, want)
 	}
-	if want := `powershell -NoP "irm ` + base + `.ps1|iex"`; windows != want {
-		t.Fatalf("PowerShell command = %q, want %q", windows, want)
+	if !strings.Contains(windows, `curl.exe -q -gfL --url "`+base+`.cmd"`) || strings.ContainsAny(windows, "|\r\n") || strings.Contains(strings.ToLower(windows), "powershell") {
+		t.Fatalf("unexpected Windows CMD launcher: %q", windows)
 	}
+
 }
 
 func TestCreateClientDisplayLocalesAndModes(t *testing.T) {
@@ -244,8 +245,8 @@ func TestCreateClientDisplayLocalesAndModes(t *testing.T) {
 						t.Fatal("obsolete short-code URL section remains in display text")
 					}
 				}
-				_, powershell := installCommands(token, code)
-				if !strings.HasPrefix(display, "Windows one-click connection command:\n```\n"+powershell+"\n```\n\n") || !strings.Contains(display, "How to connect:\n1.") || !strings.Contains(display, "Invitation validity: 120 seconds") || strings.ContainsAny(display, "*\r\x1b") || strings.Contains(display, "%!") {
+				_, windows := installCommands(token, code)
+				if !strings.HasPrefix(display, "Windows one-click connection command (CMD):\n```\n"+windows+"\n```\n\n") || !strings.Contains(display, "How to connect:\n1.") || !strings.Contains(display, "Invitation validity: 120 seconds") || strings.ContainsAny(display, "*\r\x1b") || strings.Contains(display, "%!") {
 					t.Fatalf("invalid English connection instructions: %s", display)
 				}
 				sections := strings.Split(display, "\n\n")

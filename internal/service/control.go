@@ -17,9 +17,9 @@ import (
 
 // Version the private API independently of release versions. Additive changes
 // remain compatible; incompatible changes require a new API version.
-// Version 16 requires shell-aware execution. A v15 runtime would discard
-// setup.shell and run the command with the wrong interpreter.
-const controlVersion = "16"
+// Version 17 pairs the CMD bootstrap with a Windows CLI that can execute it.
+// The runtime constructs the remote P2P script, independently of the frontend.
+const controlVersion = "17"
 const controlVersionHeader = "X-Agenterm-Control-Version"
 
 type control interface {

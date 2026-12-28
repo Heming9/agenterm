@@ -564,7 +564,10 @@ fn once(
         &crate::terminal::default_shell(),
     )?;
     #[cfg(windows)]
-    add("x-agenterm-supported-shells", "cmd,powershell")?;
+    add(
+        "x-agenterm-supported-shells",
+        crate::terminal::supported_shells(),
+    )?;
     add(
         "x-agenterm-default-cwd",
         &B64.encode(

@@ -27,7 +27,7 @@ The final reply to a creation request must include the complete invitation below
 
 Translate only the invitation’s natural-language prose. Do not paraphrase, summarize, add, omit, or reorder content. Preserve code blocks and copy commands, URLs, device tokens, and short codes verbatim. Show each original URL as visible text, not as a Markdown link label. Show the deadline in the user's time zone when known or in UTC otherwise, and label the zone.
 
-Use each optional `create_client` parameter's default unless the user explicitly requests a different value; when no settings are specified, call it with an empty object. The invitation lifetime defaults to 900 seconds (15 minutes). A server can change this default with [`-default-invitation-timeout`](deployment.md#startup-options). Set `multi_device: true` to allow simultaneous devices. A single-device invitation uses a short-code link when enabled. See the [invitation and short-code rules](usage.md#invitation-lifetime-and-short-codes) for reuse and redemption. The browser link also serves the installer with the `.sh` or `.ps1` suffix. `connection_mode` defaults to the empty string and lets the recipient choose a mode during local authorization. Set it to `"temporary"` to allow only temporary authorization or denial.
+Use each optional `create_client` parameter's default unless the user explicitly requests a different value; when no settings are specified, call it with an empty object. The invitation lifetime defaults to 900 seconds (15 minutes). A server can change this default with [`-default-invitation-timeout`](deployment.md#startup-options). Set `multi_device: true` to allow simultaneous devices. A single-device invitation uses a short-code link when enabled. See the [invitation and short-code rules](usage.md#invitation-lifetime-and-short-codes) for reuse and redemption. The browser link also serves the installer with the `.sh` or `.cmd` suffix. `connection_mode` defaults to the empty string and lets the recipient choose a mode during local authorization. Set it to `"temporary"` to allow only temporary authorization or denial.
 
 ### Error reasons
 
@@ -65,7 +65,7 @@ For multi-device tokens, pass `client_id` to `execute_command`, `session_read` a
 - Use a top-level `session_id` to reuse a live terminal and preserve shell state. It cannot be combined with `setup`. Busy terminals return `session_busy`.
 - Without an explicit ID, execution uses an anonymous terminal. It closes if the command finishes within the wait and stays open if the wait expires first. `wait_ms` defaults to `10000` and accepts `0–20000` ms from client admission. Use `0` to retain an anonymous terminal immediately. An accepted command can continue after the caller stops waiting.
 
-Check `list_client` for `client_info.default_shell` and `client_info.supported_shells`. Omit `setup.shell` when the choices are empty. Windows defaults to PowerShell and also offers `cmd`. Use the `shell` reported by `session_list` when reusing a session. In these two successive `execute_command` calls, the second prints `hello`.
+Check `list_client` for `client_info.default_shell` and `client_info.supported_shells`. Omit `setup.shell` when the choices are empty. Windows defaults to `cmd`. Only request `powershell` if the client advertises it. Use the `shell` reported by `session_list` when reusing a session. In these two successive `execute_command` calls, the second prints `hello`.
 
 ```json
 {"setup":{"shell":"cmd","session_id":"batch"},"command":"set DEMO=hello"}
@@ -109,7 +109,7 @@ For input, interrupt and EOF, `ok: true` confirms receipt by the client. Check o
 
 ## File transfer
 
-Use `p2p_transfer_start` with a temporary or persistent connection. Pass `client_id` for multi-device tokens. `waiting_for_agent` means the remote helper registered. Run the private script for the Agent's execution environment, then use the returned `executable` path to check for `connected` before copying. See the [P2P component guide](../components/p2p-cli/README.md).
+Use `p2p_transfer_start` with a temporary or persistent connection. Pass `client_id` for multi-device tokens. `waiting_for_agent` means the remote helper registered. On Windows, save `cmd_script` to a private temporary `.cmd` file, run it with `cmd.exe /d /c` and delete it afterward. On macOS and Linux, run `shell_script` with `sh`. Use the returned `executable` path to check for `connected` before copying. See the [P2P component guide](../components/p2p-cli/README.md).
 
 Initialization failures are MCP tool errors with matching JSON text and structured content:
 
@@ -122,13 +122,13 @@ Initialization failures are MCP tool errors with matching JSON text and structur
     "stage": "verify_binary",
     "message": "remote bootstrap exited with code 1; inspect the output tail",
     "exit_code": 1,
-    "output_tail": "Get-FileHash: command unavailable",
+    "output_tail": "certutil.exe: command unavailable",
     "output_truncated": false
   }
 }
 ```
 
-Existing success fields are unchanged; failure responses contain no usable pairing scripts.
+Failure responses contain no usable pairing scripts.
 Stages cover server components, platform detection, workspace/cache preparation, download,
 archive verification, extraction, binary verification, helper launch and remote registration.
 The output tail is limited to 8 KiB and known credentials are redacted on the client and server.
@@ -140,6 +140,6 @@ A registration wait that expires while the helper is still running returns `stat
 or imply that ICE negotiation failed. Precise output is returned when an updated client reports
 bootstrap completion. Updated server scripts and the updated remote client are both needed for
 precise stages; older scripts still provide their captured error output under `remote_launch`.
-The private runtime API is version 15 for these structured failure results. Update and restart
+The private runtime API is version 17. Update and restart
 both frontend and retained runtime together; a mixed version is rejected instead of reporting
 an empty pairing result as a success.

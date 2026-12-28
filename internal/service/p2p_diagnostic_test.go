@@ -70,7 +70,7 @@ func TestP2PFailureReturnsStructuredRedactedDiagnostic(t *testing.T) {
 			t.Fatal("bootstrap credentials leaked")
 		}
 	}
-	if out.ShellScript != "" || out.PowershellScript != "" {
+	if out.ShellScript != "" || out.CMDScript != "" {
 		t.Fatal("failure must not return negotiation scripts")
 	}
 	var structured any
@@ -89,7 +89,7 @@ func TestP2PFailureReturnsStructuredRedactedDiagnostic(t *testing.T) {
 
 func TestP2PPendingIsRetryableAndContainsNoScripts(t *testing.T) {
 	out := p2pFailureResult(&protocol.P2PDiagnostic{Stage: "remote_registration", Message: "still initializing"}, true)
-	if out.State != "initializing" || !out.Retryable || out.ShellScript != "" || out.PowershellScript != "" {
+	if out.State != "initializing" || !out.Retryable || out.ShellScript != "" || out.CMDScript != "" {
 		t.Fatal(out)
 	}
 }

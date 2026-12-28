@@ -6,9 +6,7 @@ mod posix;
 #[cfg(windows)]
 mod powershell;
 
-#[cfg(unix)]
-use super::{ApiError, code};
-use super::{ApiResult, Result, Setup, process, random};
+use super::{ApiError, ApiResult, Result, Setup, code, process, random};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -26,9 +24,18 @@ pub(super) enum Shell {
     #[cfg(unix)]
     Posix(String),
     #[cfg(windows)]
-    PowerShell,
+    PowerShell(PathBuf),
     #[cfg(windows)]
     Cmd,
+}
+
+#[cfg(windows)]
+pub(crate) fn supported_shells() -> &'static str {
+    if powershell::executable().is_some() {
+        "cmd,powershell"
+    } else {
+        "cmd"
+    }
 }
 
 impl Shell {
@@ -39,7 +46,7 @@ impl Shell {
         }
         #[cfg(windows)]
         {
-            Self::PowerShell
+            Self::Cmd
         }
     }
 
@@ -49,7 +56,14 @@ impl Shell {
             #[cfg(windows)]
             Some(Selection::Cmd) => Ok(Self::Cmd),
             #[cfg(windows)]
-            Some(Selection::PowerShell) => Ok(Self::PowerShell),
+            Some(Selection::PowerShell) => powershell::executable()
+                .map(Self::PowerShell)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        code::CAPABILITY_UNSUPPORTED,
+                        "PowerShell is unavailable on this device",
+                    )
+                }),
             #[cfg(unix)]
             Some(_) => Err(ApiError::new(
                 code::CAPABILITY_UNSUPPORTED,
@@ -63,7 +77,7 @@ impl Shell {
             #[cfg(unix)]
             Self::Posix(path) => Path::new(path).file_name().unwrap().to_str().unwrap(),
             #[cfg(windows)]
-            Self::PowerShell => "powershell",
+            Self::PowerShell(_) => "powershell",
             #[cfg(windows)]
             Self::Cmd => "cmd",
         }
@@ -90,9 +104,9 @@ impl Shell {
             #[cfg(unix)]
             Self::Posix(path) => Command::new(path),
             #[cfg(windows)]
-            Self::PowerShell => Command::new(powershell::executable()),
+            Self::PowerShell(path) => Command::new(path),
             #[cfg(windows)]
-            Self::Cmd => Command::new("cmd.exe"),
+            Self::Cmd => Command::new(super::system_executable("cmd.exe")?),
         };
         if let Some(setup) = setup {
             if !setup.cwd.is_empty() {
@@ -108,7 +122,7 @@ impl Shell {
         #[cfg(windows)]
         {
             match self {
-                Self::PowerShell => powershell::configure(&mut command, marker),
+                Self::PowerShell(_) => powershell::configure(&mut command, marker),
                 Self::Cmd => cmd::configure(&mut command, marker, _directory)?,
             }
             process::spawn(command)
@@ -120,7 +134,7 @@ impl Shell {
             #[cfg(unix)]
             Self::Posix(_) => posix::submit(directory, command),
             #[cfg(windows)]
-            Self::PowerShell => powershell::submit(directory, command),
+            Self::PowerShell(_) => powershell::submit(directory, command),
             #[cfg(windows)]
             Self::Cmd => cmd::submit(directory, command),
         }

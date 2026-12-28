@@ -82,7 +82,7 @@ func TestExecutionOptionsThroughOfficialMCPClient(t *testing.T) {
 	}
 	command := `printf '%s\n' "$AGENTERM_EXEC_TEST"; pwd; printf 'stderr only\n' >&2; false`
 	if runtime.GOOS == "windows" {
-		command = `Write-Output $env:AGENTERM_EXEC_TEST; (Get-Location).Path; [Console]::Error.WriteLine('stderr only'); cmd /c exit 1`
+		command = "echo %AGENTERM_EXEC_TEST%\ncd\n>&2 echo stderr only\nexit /b 1"
 	}
 	t.Cleanup(func() {
 		h.call(t, token, "session_control", map[string]any{"session_id": "options", "action": "stop"}, false)
@@ -93,7 +93,7 @@ func TestExecutionOptionsThroughOfficialMCPClient(t *testing.T) {
 	}
 	command = `printf '%s\n' "$AGENTERM_EXEC_TEST"; pwd`
 	if runtime.GOOS == "windows" {
-		command = `Write-Output $env:AGENTERM_EXEC_TEST; (Get-Location).Path`
+		command = "echo %AGENTERM_EXEC_TEST%\ncd"
 	}
 	reused, isError := callExecution(t, session, map[string]any{"session_id": "options", "command": command})
 	if isError || reused.SessionID != out.SessionID || reused.Status != "idle" || !strings.Contains(reused.Output, "overridden") || !executionOutputHasDirectory(reused.Output, dir) {
@@ -122,7 +122,7 @@ func executionOutputHasDirectory(output, directory string) bool {
 
 func longCommand() string {
 	if runtime.GOOS == "windows" {
-		return `Write-Output ready; Start-Sleep -Seconds 30; Write-Output late`
+		return "echo ready\nping -n 31 127.0.0.1 >nul\necho late"
 	}
 	return `printf 'ready\n'; sleep 30; printf 'late\n'`
 }
@@ -138,7 +138,7 @@ func TestExecutionWaitCancellationDoesNotCancelSession(t *testing.T) {
 			if retain {
 				command, wait = "sleep 1.5; printf finished", 1000
 				if runtime.GOOS == "windows" {
-					command = "Start-Sleep -Milliseconds 1500; Write-Output finished"
+					command = "ping -n 3 127.0.0.1 >nul\necho finished"
 				}
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -330,8 +330,10 @@ func TestExecutionSessionInputAndOptions(t *testing.T) {
 	}
 	command := `printf 'ready\n'; IFS= read -r AGENTERM_REPLY; printf 'received:%s:%s\n' "$AGENTERM_REPLY" "$AGENTERM_EXEC_TEST"; pwd`
 	want := "received:early-input:session-env"
+	input := "early-input\n"
 	if runtime.GOOS == "windows" {
-		command = `Write-Output ready; $reply=Read-Host; Write-Output "received:${reply}:$env:AGENTERM_EXEC_TEST"; (Get-Location).Path`
+		command = "echo ready\nset /p reply=\necho received:%reply%:%AGENTERM_EXEC_TEST%\ncd"
+		input = "early-input\r\n"
 	}
 	started := h.call(t, token, "execute_command", map[string]any{"setup": map[string]any{"session_id": random(), "cwd": dir, "env": map[string]string{"AGENTERM_EXEC_TEST": "session-env"}}, "wait_ms": 0, "command": command}, false).(map[string]any)
 	id := started["session_id"]
@@ -339,7 +341,7 @@ func TestExecutionSessionInputAndOptions(t *testing.T) {
 		t.Fatal(started)
 	}
 	h.call(t, token, "execute_command", map[string]any{"session_id": id, "command": "echo must-not-run"}, true)
-	h.call(t, token, "session_control", map[string]any{"action": "input", "session_id": id, "input": "early-input\n"}, false)
+	h.call(t, token, "session_control", map[string]any{"action": "input", "session_id": id, "input": input}, false)
 	output, completed := readExecutionToCompletion(t, h, token, started)
 	if completed["exit_code"] != float64(0) || completed["status"] != "idle" || !strings.Contains(output, "ready") || !strings.Contains(output, want) || !executionOutputHasDirectory(output, dir) {
 		t.Fatalf("input/options: %v output=%q", completed, output)

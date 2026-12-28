@@ -88,8 +88,8 @@
     "zh-CN": "MCP 接口：%s/mcp\n"
   },
   "connection.display.text": {
-    "en": "Windows one-click connection command:\n```\n%s\n```\n\nmacOS / Linux one-click connection command:\n```\n%s\n```\n\n%s\n\nHow to connect:\n1. On the computer that needs help, %s\n2. Follow the on-screen instructions and allow the connection.\n3. Keep the client running while connected. To end the session, click Disconnect or close the client.\n\nIf Agenterm is already installed, open the client and enter the connection token%s.\n\nInvitation validity: %d seconds (expires at %s UTC).",
-    "zh-CN": "Windows 一键连接命令：\n```\n%s\n```\n\nmacOS / Linux 一键连接命令：\n```\n%s\n```\n\n%s\n\n使用方法：\n1. 在需要协助的电脑上，%s\n2. 根据页面或屏幕提示，同意连接。\n3. 连接后请保持客户端运行。需要结束协助时，点击“断开连接”或关闭客户端。\n\n如果电脑已安装 Agenterm，打开客户端，输入上方的连接令牌%s。\n\n邀请有效期：%d 秒（截止时间：%s UTC）。"
+    "en": "Windows one-click connection command (CMD):\n```\n%s\n```\n\nmacOS / Linux one-click connection command:\n```\n%s\n```\n\n%s\n\nHow to connect:\n1. On the computer that needs help, %s\n2. Follow the on-screen instructions and allow the connection.\n3. Keep the client running while connected. To end the session, click Disconnect or close the client.\n\nIf Agenterm is already installed, open the client and enter the connection token%s.\n\nInvitation validity: %d seconds (expires at %s UTC).",
+    "zh-CN": "Windows 一键连接命令（CMD）：\n```\n%s\n```\n\nmacOS / Linux 一键连接命令：\n```\n%s\n```\n\n%s\n\n使用方法：\n1. 在需要协助的电脑上，%s\n2. 根据页面或屏幕提示，同意连接。\n3. 连接后请保持客户端运行。需要结束协助时，点击“断开连接”或关闭客户端。\n\n如果电脑已安装 Agenterm，打开客户端，输入上方的连接令牌%s。\n\n邀请有效期：%d 秒（截止时间：%s UTC）。"
   },
   "invitation.default.timeout": {
     "en": "Default lifetime for new invitations, expressed as a duration such as 15m or 1h",
@@ -700,8 +700,8 @@
     "zh-CN": "缺少下载地址"
   },
   "installer.client.authorization.version": {
-    "en": "Agenterm CLI 0.21.0 or newer is required for local authorization.",
-    "zh-CN": "本地授权需要 Agenterm CLI 0.21.0 或更新版本。"
+    "en": "Agenterm CLI 0.22.0 or newer is required for local authorization.",
+    "zh-CN": "本地授权需要 Agenterm CLI 0.22.0 或更新版本。"
   },
   "dialog.allow": {
     "en": "Allow",
@@ -788,8 +788,8 @@
     "zh-CN": "命令已取消"
   },
   "mcp.execution.shell": {
-    "en": "Select a shell for a new Windows terminal from list_client.client_info.supported_shells. Omit for the device default. Use batch script syntax for cmd.",
-    "zh-CN": "从 list_client 的 client_info.supported_shells 中选择新 Windows 终端的 Shell。省略时使用设备默认值。cmd 使用批处理脚本语法。"
+    "en": "CMD is the Windows default. Select a shell for a new Windows terminal from list_client.client_info.supported_shells. Omit for the device default. Use batch script syntax for cmd.",
+    "zh-CN": "Windows 默认使用 CMD。从 list_client 的 client_info.supported_shells 中选择新 Windows 终端的 Shell。省略时使用设备默认值。cmd 使用批处理脚本语法。"
   },
   "mcp.execution.cwd": {
     "en": "Initial working directory for the terminal created by setup. Change a reused shell with cd.",
@@ -1043,9 +1043,9 @@
     "en": "Private POSIX shell bootstrap for the Agent environment on macOS or Linux.",
     "zh-CN": "供 macOS 或 Linux Agent 执行环境使用的私有 shell 初始化脚本。"
   },
-  "mcp.result.powershell_script": {
-    "en": "Private PowerShell bootstrap for the Agent environment on Windows.",
-    "zh-CN": "供 Windows Agent 执行环境使用的私有 PowerShell 初始化脚本。"
+  "mcp.result.cmd_script": {
+    "en": "Private Windows batch script for the Agent. Save it as a temporary .cmd file, run it with cmd.exe /d /q /v:off, then delete it.",
+    "zh-CN": "供 Windows Agent 执行环境使用的私有批处理脚本。保存成临时 .cmd 文件，用 cmd.exe /d /q /v:off 执行后删除。"
   },
   "mcp.result.p2p": {
     "en": "Whether the client supports built-in p2p-cli initialization.",

@@ -30,12 +30,12 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := []byte(`{"session":"0123456789abcdef0123456789abcdef","token":"private-test-token"}`)
-	sh, ps := Scripts(manifest, "https://example.test/custom", config, false, false)
-	if strings.Contains(sh, "@") || strings.Contains(ps, "@") || !strings.Contains(sh, "https://example.test/custom/p2p/downloads/") {
+	sh, cmd := Scripts(manifest, "https://example.test/custom", config, false, false)
+	if strings.Contains(sh, "@") || strings.Contains(cmd, "@MODE@") || !strings.Contains(sh, "https://example.test/custom/p2p/downloads/") {
 		t.Fatal("bootstrap placeholders or prefix incorrect")
 	}
-	stopSh, stopPS := Scripts(manifest, "https://example.test/custom", config, false, true)
-	if strings.Contains(stopSh, "private-test-token") || strings.Contains(stopPS, "private-test-token") || !strings.Contains(stopSh, "--session '0123456789abcdef0123456789abcdef'") {
+	stopSh, stopCMD := Scripts(manifest, "https://example.test/custom", config, false, true)
+	if strings.Contains(stopSh, "private-test-token") || strings.Contains(stopCMD, "private-test-token") || !strings.Contains(stopSh, "--session '0123456789abcdef0123456789abcdef'") {
 		t.Fatal("stop script must be scoped without an access token")
 	}
 	if runtime.GOOS != "windows" {
@@ -46,19 +46,19 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 				t.Fatalf("shell syntax: %v %s", err, out)
 			}
 		}
-	} else {
-		for i, script := range []string{ps, stopPS} {
-			path := filepath.Join(root, fmt.Sprintf("bootstrap-%d.ps1", i))
-			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
-				t.Fatal(err)
-			}
-			command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$tokens=$null;$errors=$null;[System.Management.Automation.Language.Parser]::ParseFile($env:P2P_PARSE_FILE,[ref]$tokens,[ref]$errors)|Out-Null;if($errors.Count){$errors|Out-String|Write-Error;exit 1}`)
-			command.Env = append(os.Environ(), "P2P_PARSE_FILE="+path)
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("PowerShell syntax: %v %s", err, output)
+	}
+	_, remote := Scripts(manifest, "https://example.test/custom", nil, true, false)
+	for _, script := range []string{stopCMD, remote} {
+		for _, fragment := range []string{"@MODE@", "@CMD_CONFIG@", "@ASSET_CASES@", "@FLAGS@", "powershell", base64.StdEncoding.EncodeToString(config)[:64]} {
+			if strings.Contains(strings.ToLower(script), strings.ToLower(fragment)) {
+				t.Fatalf("unexpected placeholder, interpreter or credentials in CMD script")
 			}
 		}
 	}
+	if !strings.Contains(cmd, base64.StdEncoding.EncodeToString(config)[:64]) || !strings.Contains(remote, "start --config - --foreground") || !strings.Contains(stopCMD, "stop --session \"0123456789abcdef0123456789abcdef\"") {
+		t.Fatal("incomplete CMD bootstrap")
+	}
+
 	os.WriteFile(filepath.Join(root, name), []byte("changed"), 0600)
 	if _, err := Load(root); err == nil {
 		t.Fatal("tampered component accepted")
@@ -71,12 +71,14 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 	}
 }
 
-func TestP2PBootstrapPowerShellPreservesNativeJSONInput(t *testing.T) {
+func TestP2PBootstrapCMDPreservesNativeJSONInput(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("requires Windows PowerShell and a Windows executable")
+		t.Skip("requires cmd.exe and a Windows executable")
 	}
-	t.Setenv("PSModulePath", filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "Modules"))
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "P2P 中文 & 100%!")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(root, "main.go")
 	if err := os.WriteFile(source, []byte(`package main
 import ("encoding/json"; "fmt"; "io"; "os")
@@ -112,24 +114,41 @@ func main() {
 		t.Fatal(err)
 	}
 	t.Setenv("LOCALAPPDATA", root)
+	t.Setenv("TEMP", root)
+	t.Setenv("RANDOM", "spoofed")
+	t.Setenv("CD", "not the workspace")
+	t.Setenv("AGENTERM_P2P_CONFIG_B64", "unexpected")
+	t.Setenv("PATH", filepath.Join(os.Getenv("SystemRoot"), "System32"))
 	config := []byte(`{"session":"0123456789abcdef0123456789abcdef","token":"private-test-token","label":"配置输入"}`)
 	for _, foreground := range []bool{false, true} {
 		t.Run(fmt.Sprintf("foreground=%v", foreground), func(t *testing.T) {
+			dir := t.TempDir()
 			embedded := config
-			t.Setenv("AGENTERM_P2P_CONFIG_B64", "")
 			if foreground {
 				embedded = nil
-				t.Setenv("AGENTERM_P2P_CONFIG_B64", base64.StdEncoding.EncodeToString(config))
+				if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			_, script := Scripts(manifest, "https://example.test", embedded, foreground, false)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			command := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+			if err := os.WriteFile(filepath.Join(dir, "start.cmd"), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			command := exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/c", "start.cmd")
+			command.Dir = dir
 			var stderr bytes.Buffer
 			command.Stderr = &stderr
 			output, err := command.Output()
 			if err != nil {
 				t.Fatalf("bootstrap: %v %s %s", err, output, stderr.String())
+			}
+			if workspaces, err := filepath.Glob(filepath.Join(root, "agenterm-p2p-*")); err != nil || len(workspaces) != 0 {
+				t.Fatalf("bootstrap did not remove credential workspace: %v %v", workspaces, err)
+			}
+			if bytes.Contains(stderr.Bytes(), []byte("private-test-token")) {
+				t.Fatal("bootstrap disclosed negotiation token")
 			}
 			var result struct {
 				Config     map[string]string `json:"config"`
@@ -139,5 +158,13 @@ func main() {
 				t.Fatalf("native input changed: %s (%v)", output, err)
 			}
 		})
+	}
+}
+
+func TestCMDURLQuoting(t *testing.T) {
+	manifest := Manifest{Version: "test", Artifacts: []Artifact{{Platform: "windows", Arch: "amd64", File: "p2p-cli-windows-amd64.exe", SHA256: strings.Repeat("f", 64)}}}
+	_, script := Scripts(manifest, "https://example.test/custom%20folder/!&()", nil, true, false)
+	if !strings.Contains(script, "https://example.test/custom%%20folder/!&()/p2p/downloads/p2p-cli-windows-amd64.exe") {
+		t.Fatal("CMD URL quoting lost escaped path")
 	}
 }

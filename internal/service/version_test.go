@@ -21,7 +21,7 @@ func TestConnectionVersionMismatchPreservesShortCode(t *testing.T) {
 	path := "/c/" + code
 	installer := s.installWrapper(installerTestTag)
 	token, _ := protocol.Decode(issued["client_token"].(string))
-	for _, peer := range []string{"0.2.13-rc.1", "0.2.99-rc.1", "0.1.13", "0.2.28", "0.3.99", version.Protocol + "-rc.1", "1.2.13", "", "invalid"} {
+	for _, peer := range []string{"0.21.0", "0.2.13-rc.1", "0.2.99-rc.1", "0.1.13", "0.2.28", "0.3.99", version.Protocol + "-rc.1", "1.2.13", "", "invalid"} {
 		for _, endpoint := range []string{"redeem", "connect"} {
 			r := httptest.NewRequest("GET", protocol.ClientPath, nil)
 			r.Header.Set(version.Header, peer)

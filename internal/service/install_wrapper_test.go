@@ -28,7 +28,7 @@ func testInstallWrapperLifecycle(t *testing.T, multi bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{"/c/" + device.Secret + ".sh", "/c/" + device.Secret + ".ps1"}
+	paths := []string{"/c/" + device.Secret + ".sh", "/c/" + device.Secret + ".cmd"}
 	for _, scriptPath := range paths {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, scriptPath, nil)
@@ -53,7 +53,9 @@ func TestInstallWrapperRejectsInvalidRequests(t *testing.T) {
 		status            int
 	}{
 		{"GET", "v1.2.3", path, 200},
-		{"GET", "v1.2.3", path + ".ps1", 200},
+		{"GET", "v1.2.3", path + ".cmd", 200},
+		{"GET", "v1.2.3", path + ".ps1", 404},
+		{"POST", "v1.2.3", path + ".cmd", 404},
 		{"GET", "v1.2.3", path + ".sh", 200},
 		{"POST", "v1.2.3", path + ".sh", 404},
 		{"GET", "v1.2.3", "/c/AAAAAAAAAAAAAA", 401},
@@ -108,7 +110,7 @@ func TestShortLinkAfterRuntimeRestart(t *testing.T) {
 	for _, tc := range []struct {
 		suffix string
 		want   int
-	}{{"", http.StatusUnauthorized}, {".sh", http.StatusUnauthorized}, {".ps1", http.StatusUnauthorized}} {
+	}{{"", http.StatusUnauthorized}, {".sh", http.StatusUnauthorized}, {".cmd", http.StatusUnauthorized}} {
 		w := httptest.NewRecorder()
 		fresh.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+issued["short_code"].(string)+tc.suffix, nil))
 		if w.Code != tc.want {
@@ -136,7 +138,7 @@ func TestInstallerUsesTokenSecretIndependentlyOfShortCode(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("short-code lookup: %d", response.Code)
 	}
-	for _, suffix := range []string{".sh", ".ps1"} {
+	for _, suffix := range []string{".sh", ".cmd"} {
 		for i := 0; i < 2; i++ {
 			w := httptest.NewRecorder()
 			s.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+decoded.Secret+suffix, nil))

@@ -126,23 +126,22 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 		request := ts.URL + protocol.PathPrefix + "/c/" + token.Secret
 		cmd := exec.CommandContext(ctx, "sh", "-c", "body=$(curl -fsSL "+shQuote(request+".sh")+") && sh -c \"$body\"")
 		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-				"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); irm "+psQuote(request+".ps1")+"|iex")
+			_, windows := installCommands(deviceTokenFromControl(control), "")
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/v:off")
+			cmd.Stdin = strings.NewReader(windows + "\r\n" + input)
 		} else if interactive {
 			cmd = exec.CommandContext(ctx, "sh", "-c", shell)
 		}
 		cmd.Dir = root
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(strings.ToUpper(entry), "PSMODULEPATH=") {
-				cmd.Env = append(cmd.Env, entry)
-			}
-		}
+		cmd.Env = os.Environ()
 		cmd.Env = append(cmd.Env, "HOME="+home, "USERPROFILE="+profile, "APPDATA="+home, "LOCALAPPDATA="+home,
 			"XDG_CACHE_HOME="+home, "XDG_CONFIG_HOME="+home, "TMPDIR="+temp, "TEMP="+temp, "TMP="+temp, "AGENTERM_LANG=en",
 			"TERM=xterm", "SHELL=/bin/bash", "HISTFILE="+filepath.Join(home, "shell-history"))
 		var output bytes.Buffer
 		if !interactive {
-			cmd.Stdin = strings.NewReader(input)
+			if cmd.Stdin == nil {
+				cmd.Stdin = strings.NewReader(input)
+			}
 			cmd.Stdout, cmd.Stderr = &output, &output
 		}
 		return cmd, &output
@@ -266,6 +265,14 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 		t.Fatal("temporary assistance client did not advertise P2P support")
 	}
 	entries, err := os.ReadDir(temp)
+	// CMD executes the wrapper from its own private download directory.
+	if runtime.GOOS == "windows" && len(entries) == 2 && strings.HasPrefix(entries[1].Name(), "agenterm.") {
+		script := filepath.Join(temp, entries[1].Name(), "run.cmd")
+		if _, err := os.Stat(script); err != nil {
+			t.Fatal(err)
+		}
+		entries = entries[:1]
+	}
 	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "agenterm-assistance.") {
 		t.Fatalf("unexpected temporary installation: %v %v", entries, err)
 	}
@@ -276,7 +283,7 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 	assertEmpty(home)
 	command := "printf 'preserved' > task-result.txt; printf 'session-%s' output"
 	if runtime.GOOS == "windows" {
-		command = "Set-Content task-result.txt preserved; Write-Output ('session-' + 'output')"
+		command = "echo preserved>task-result.txt\nset \"part=session-\"\necho %part%output"
 	}
 	result := h.call(t, "admin-test", "execute_command", map[string]any{
 		"control_token": control, "client_id": id, "command": command,

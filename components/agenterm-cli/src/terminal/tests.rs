@@ -14,7 +14,7 @@ fn script<'a>(unix: &'a str, windows: &'a str) -> &'a str {
 #[test]
 fn persistent_state_and_exit_code() {
     let m = manager();
-    let a=call(&m,"execute",json!({"command":script("export AGENTERM_TEST=preserved; printf '你好\\n'", "$env:AGENTERM_TEST='preserved'; Write-Output '你好'"),"setup":{"session_id":"test"}})).unwrap();
+    let a=call(&m,"execute",json!({"command":script("export AGENTERM_TEST=preserved; printf '你好\\n'", "set AGENTERM_TEST=preserved\necho 你好"),"setup":{"session_id":"test"}})).unwrap();
     assert_eq!(a["status"], "idle");
     let sessions = call(&m, "list", json!({})).unwrap();
     assert_eq!(sessions["sessions"][0]["shell"], default_shell());
@@ -22,7 +22,7 @@ fn persistent_state_and_exit_code() {
     let b = call(
             &m,
             "execute",
-            json!({"command":script("printf '%s' \"$AGENTERM_TEST\"; false", "Write-Output $env:AGENTERM_TEST; cmd /c exit 1"),"session_id":"test"}),
+            json!({"command":script("printf '%s' \"$AGENTERM_TEST\"; false", "echo %AGENTERM_TEST%\nexit /b 1"),"session_id":"test"}),
         )
         .unwrap();
     assert_eq!(b["exit_code"], 1);
@@ -35,7 +35,7 @@ fn zero_wait_input_and_closed_history() {
     let a = call(
             &m,
             "execute",
-            json!({"command":script("read answer; printf 'got:%s' \"$answer\"", "$answer=Read-Host; Write-Output ('got:'+$answer)"),"wait_ms":0}),
+            json!({"command":script("read answer; printf 'got:%s' \"$answer\"", "set /p answer=\necho got:%answer%"),"wait_ms":0}),
         )
         .unwrap();
     let id = a["session_id"].as_str().unwrap();
@@ -44,11 +44,10 @@ fn zero_wait_input_and_closed_history() {
     call(
         &m,
         "control",
-        json!({"session_id":id,"action":"input","input":"hello\n"}),
+        json!({"session_id":id,"action":"input","input":script("hello\n", "hello\r\n")}),
     )
     .unwrap();
-    // Read returns as soon as any bytes arrive. PowerShell can echo input
-    // before the command's output, so drain until command completion.
+    // A read can return partial output. Drain until command completion.
     let mut output = String::new();
     let mut cursor = 0;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -92,7 +91,10 @@ fn invalid_or_canceled_requests_are_rejected() {
 
 #[test]
 #[cfg(windows)]
-fn shell_exit_closes_descendants_holding_stdout() {
+fn powershell_exit_closes_descendants_holding_stdout() {
+    if !supported_shells().split(',').any(|s| s == "powershell") {
+        return;
+    }
     struct Cleanup(Manager);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -111,7 +113,7 @@ fn shell_exit_closes_descendants_holding_stdout() {
         "execute",
         json!({
             "command": command,
-            "setup": {"session_id":"exiting-parent"},
+            "setup": {"session_id":"exiting-parent","shell":"powershell"},
             "wait_ms": 1000
         }),
     )
@@ -166,7 +168,7 @@ fn canceling_a_waiter_keeps_accepted_execution() {
     let worker_cancel = cancel.clone();
     let waiter = std::thread::spawn(move || {
         worker_manager.dispatch(
-                json!({"method":"execute","params":{"command":script("sleep 0.2; printf survived", "Start-Sleep -Milliseconds 200; Write-Output survived"),"setup":{"session_id":"cancel"}}}),
+                json!({"method":"execute","params":{"command":script("sleep 0.2; printf survived", "ping -n 2 127.0.0.1 >nul\necho survived"),"setup":{"session_id":"cancel"}}}),
                 &worker_cancel,
             )
     });
@@ -223,4 +225,25 @@ fn shell_selection_is_only_valid_on_creation() {
     }
     assert_eq!(call(&m, "list", json!({})).unwrap()["sessions"], json!([]));
     m.close();
+}
+
+#[test]
+#[cfg(windows)]
+fn default_cmd_exit_closes_descendants_holding_stdout() {
+    let m = manager();
+    let result = call(
+        &m,
+        "execute",
+        json!({
+            "command": "start \"\" /b ping -n 31 127.0.0.1\nexit 8",
+            "setup": {"session_id": "parent"},
+            "wait_ms": 4000
+        }),
+    )
+    .unwrap();
+    let listed = call(&m, "list", json!({})).unwrap();
+    m.close();
+    assert_eq!(listed["sessions"][0]["shell"], "cmd");
+    assert_eq!(result["status"], "closed", "{result}");
+    assert_eq!(result["exit_code"], 8);
 }

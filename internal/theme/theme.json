@@ -32,8 +32,8 @@
     "on-selection": "#ffffff"
   },
   "installer": {
-    "primary": { "ansi": "94", "powershell": "Blue" },
-    "success": { "ansi": "32", "powershell": "Green" },
-    "warning": { "ansi": "33", "powershell": "Yellow" }
+    "primary": { "ansi": "94" },
+    "success": { "ansi": "32" },
+    "warning": { "ansi": "33" }
   }
 }

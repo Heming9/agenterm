@@ -103,7 +103,7 @@ func TestExecutionShellAvailableBeforeFirstCommand(t *testing.T) {
 			t.Fatalf("unexpected shell metadata: %v", info)
 		}
 		if runtime.GOOS == "windows" {
-			if info["default_shell"] != "powershell" || !slices.Contains(supported, "cmd") || !slices.Contains(supported, "powershell") {
+			if info["default_shell"] != "cmd" || !slices.Contains(supported, "cmd") {
 				t.Fatalf("unexpected Windows shells: %v", info)
 			}
 		} else if info["default_shell"] != "sh" || len(supported) != 0 {
@@ -137,7 +137,7 @@ func TestExecutionShellMetadataThroughMCP(t *testing.T) {
 		name, platform, shell, supported, wantDefault string
 		wantSupported                                 []any
 	}{
-		{"Windows", "windows", "powershell", "cmd, powershell,cmd,unknown", "powershell", []any{"cmd", "powershell"}},
+		{"Windows", "windows", "cmd", "cmd, powershell,cmd,unknown", "cmd", []any{"cmd", "powershell"}},
 		{"CMD only", "windows", "cmd", "cmd", "cmd", []any{"cmd"}},
 		{"Unix", "darwin", "zsh", "cmd,powershell", "zsh", []any{}},
 		{"no selection", "linux", "bash", "", "bash", []any{}},

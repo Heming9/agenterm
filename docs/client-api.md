@@ -12,9 +12,9 @@ After a temporary network failure, reconnecting the same client process exposes 
 
 ## Shell selection in terminal API 2
 
-Starting with the 0.21 connection protocol, update the CLI and Server together. The private frontend and runtime use control API 16. A new CLI advertises its default interpreter name in `X-Agenterm-Default-Shell` and explicit creation choices in the comma-separated `X-Agenterm-Supported-Shells` header. These replace the old encoded shell path. The corresponding device fields are `default_shell` and `supported_shells`.
+Starting with the 0.22 connection protocol, update the CLI and Server together. The private frontend and runtime use control API 17. A new CLI advertises its default interpreter name in `X-Agenterm-Default-Shell` and explicit creation choices in the comma-separated `X-Agenterm-Supported-Shells` header. These replace the old encoded shell path. The corresponding device fields are `default_shell` and `supported_shells`.
 
-Only creation accepts `setup.shell`. A Windows device offers `cmd` and `powershell`. Omitting the field selects the device default on all platforms. An unsupported choice fails with `capability_unsupported`. A session keeps its interpreter for its lifetime and reports the name in `list.sessions[].shell`, including after reconnection.
+Only creation accepts `setup.shell`. Windows defaults to `cmd` and advertises `powershell` only when available. Windows P2P bootstrap uses `cmd_script`. Omitting the field selects the device default on all platforms. An unsupported choice fails with `capability_unsupported`. A session keeps its interpreter for its lifetime and reports the name in `list.sessions[].shell`, including after reconnection.
 
 ## Command identifiers
 

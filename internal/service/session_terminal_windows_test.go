@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestSessionEOFKeepsWindowsOutputReadable(t *testing.T) {
 	token := h.create(t, false)
 	connectExecutionClient(t, h, token)
 	start := h.call(t, token, "execute_command", map[string]any{"setup": map[string]any{"session_id": random()}, "wait_ms": 0,
-		"command": `& sort.exe; Write-Output after-eof`,
+		"command": "sort.exe\necho after-eof",
 	}, false).(map[string]any)
 	id := start["session_id"].(string)
 	h.call(t, token, "session_control", map[string]any{"action": "interrupt", "session_id": id}, true)
@@ -45,8 +46,15 @@ func TestSessionWindowsShellSelection(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	clients := h.call(t, token, "list_client", nil, false).(map[string]any)["clients"].([]any)
+	info := clients[0].(map[string]any)["client_info"].(map[string]any)
+	hasPS := slices.Contains(info["supported_shells"].([]any), "powershell")
+	if info["default_shell"] != "cmd" {
+		t.Fatalf("unexpected Windows default: %v", info)
+	}
+	ids := []string{"batch"}
 	t.Cleanup(func() {
-		for _, id := range []string{"batch", "ps"} {
+		for _, id := range ids {
 			h.call(t, token, "session_control", map[string]any{"action": "stop", "session_id": id}, false)
 		}
 	})
@@ -57,12 +65,20 @@ func TestSessionWindowsShellSelection(t *testing.T) {
 	if !failed || first.Status != "idle" || first.ExitCode == nil || *first.ExitCode != 7 {
 		t.Fatalf("batch exit status: %+v", first)
 	}
-	ps, failed := callExecution(t, session, map[string]any{
-		"setup":   map[string]any{"shell": "powershell", "session_id": "ps"},
-		"command": "$env:AGENTERM_TEST_SHELL='separate'; Write-Output $env:AGENTERM_TEST_SHELL",
-	})
-	if failed || ps.Status != "idle" || strings.TrimSpace(ps.Output) != "separate" {
-		t.Fatalf("PowerShell session: %+v", ps)
+	if hasPS {
+		ps, failed := callExecution(t, session, map[string]any{
+			"setup":   map[string]any{"shell": "powershell", "session_id": "ps"},
+			"command": "$env:AGENTERM_TEST_SHELL='separate'; Write-Output $env:AGENTERM_TEST_SHELL",
+		})
+		if failed || ps.Status != "idle" || strings.TrimSpace(ps.Output) != "separate" {
+			t.Fatalf("PowerShell session: %+v", ps)
+		}
+		ids = append(ids, "ps")
+	} else {
+		h.call(t, token, "execute_command", map[string]any{
+			"setup":   map[string]any{"shell": "powershell", "session_id": "ps"},
+			"command": "echo never",
+		}, true)
 	}
 	reused, failed := callExecution(t, session, map[string]any{
 		"session_id": "batch", "command": "echo %AGENTERM_TEST_SHELL%\ncd\nexit /b 0",
@@ -76,7 +92,7 @@ func TestSessionWindowsShellSelection(t *testing.T) {
 		entry := item.(map[string]any)
 		shells[entry["session_id"].(string)] = entry["shell"].(string)
 	}
-	if shells["batch"] != "cmd" || shells["ps"] != "powershell" {
+	if shells["batch"] != "cmd" || len(shells) != len(ids) || (hasPS && shells["ps"] != "powershell") {
 		t.Fatalf("unexpected session shells: %v", shells)
 	}
 }

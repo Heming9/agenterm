@@ -3,8 +3,6 @@ package interop
 import (
 	"agenterm/internal/p2p"
 	"agenterm/internal/protocol"
-	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -12,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,8 +20,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/ulikunitz/xz"
 )
 
 // Exercise the installed temporary Windows client, the production bootstrap
@@ -32,31 +27,7 @@ import (
 // file payloads must pass directly between the two native helpers.
 func TestRustCLIP2PWindowsTemporaryRoundTrip(t *testing.T) {
 	system32 := filepath.Join(os.Getenv("SystemRoot"), "System32")
-	t.Setenv("PATH", system32+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Run("windows-powershell-default", func(t *testing.T) {
-		t.Setenv("PSModulePath", filepath.Join(system32, "WindowsPowerShell", "v1.0", "Modules"))
-		testRustCLIP2PWindowsTemporaryRoundTrip(t)
-	})
-	t.Run("inherited-powershell7", func(t *testing.T) {
-		pwsh, err := exec.LookPath("pwsh.exe")
-		if err != nil {
-			t.Skip("PowerShell 7 is not installed")
-		}
-		output, err := exec.Command(pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Write($env:PSModulePath)").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		modulePath := strings.TrimSpace(string(output))
-		if modulePath == "" {
-			t.Fatal("PowerShell 7 returned no module path")
-		}
-		t.Setenv("PSModulePath", modulePath)
-		t.Log("starting the client with PowerShell 7's inherited module path")
-		testRustCLIP2PWindowsTemporaryRoundTrip(t)
-	})
-}
-
-func testRustCLIP2PWindowsTemporaryRoundTrip(t *testing.T) {
+	t.Setenv("PATH", system32)
 	clientPath, helperPath := os.Getenv("AGENTERM_RUST_CLI"), os.Getenv("AGENTERM_P2P_CLI")
 	if clientPath == "" || helperPath == "" {
 		t.Skip("set AGENTERM_RUST_CLI and AGENTERM_P2P_CLI to the native Windows executables")
@@ -92,38 +63,6 @@ func testRustCLIP2PWindowsTemporaryRoundTrip(t *testing.T) {
 	manifest := p2p.Manifest{Version: "0.1.2", Artifacts: []p2p.Artifact{{
 		Platform: "windows", Arch: "amd64", File: name, SHA256: hex.EncodeToString(checksum[:]),
 	}}}
-	var archive bytes.Buffer
-	compressed, err := xz.NewWriter(&archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packed := tar.NewWriter(compressed)
-	if err := packed.WriteHeader(&tar.Header{Name: "p2p-cli.exe", Size: int64(len(helper)), Mode: 0700}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := packed.Write(helper); err != nil {
-		t.Fatal(err)
-	}
-	if err := packed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := compressed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	archiveHash := sha256.Sum256(archive.Bytes())
-	var zipArchive bytes.Buffer
-	zipped := zip.NewWriter(&zipArchive)
-	entry, err := zipped.Create("p2p-cli.exe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := entry.Write(helper); err != nil {
-		t.Fatal(err)
-	}
-	if err := zipped.Close(); err != nil {
-		t.Fatal(err)
-	}
-	zipHash := sha256.Sum256(zipArchive.Bytes())
 	session, agentToken, clientToken := hex.EncodeToString(randomBytes(16)), hex.EncodeToString(randomBytes(32)), hex.EncodeToString(randomBytes(32))
 	mailbox := map[string][]byte{}
 	registered := make(chan struct{})
@@ -135,18 +74,7 @@ func testRustCLIP2PWindowsTemporaryRoundTrip(t *testing.T) {
 		case "/p2p/downloads/" + name:
 			w.Write(helper)
 			return
-		case "/p2p/downloads/" + strings.TrimSuffix(name, ".exe") + ".zip":
-			w.Write(zipArchive.Bytes())
-			return
-		case "/p2p/downloads/" + strings.TrimSuffix(name, ".exe") + ".zip.sha256":
-			fmt.Fprintf(w, "%x", zipHash)
-			return
-		case "/p2p/downloads/" + strings.TrimSuffix(name, ".exe") + ".tar.xz":
-			w.Write(archive.Bytes())
-			return
-		case "/p2p/downloads/" + strings.TrimSuffix(name, ".exe") + ".tar.xz.sha256":
-			fmt.Fprintf(w, "%x", archiveHash)
-			return
+
 		}
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token != agentToken && token != clientToken {
@@ -233,13 +161,11 @@ func testRustCLIP2PWindowsTemporaryRoundTrip(t *testing.T) {
 	_, agentScript := p2p.Scripts(manifest, server.URL, config(agentToken), false, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	// The Agent executes its script in its own shell. The remote client's
-	// internal Windows PowerShell child is the compatibility boundary under test.
-	agentShell := "powershell.exe"
-	if pwsh, err := exec.LookPath("pwsh.exe"); err == nil {
-		agentShell = pwsh
+	if err := os.WriteFile(filepath.Join(localRoot, "bootstrap.cmd"), []byte(agentScript), 0600); err != nil {
+		t.Fatal(err)
 	}
-	command := exec.CommandContext(ctx, agentShell, "-NoProfile", "-NonInteractive", "-Command", agentScript)
+	command := exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/c", "bootstrap.cmd")
+	command.Dir = localRoot
 	command.Env = env
 	var bootstrapStderr bytes.Buffer
 	command.Stderr = &bootstrapStderr

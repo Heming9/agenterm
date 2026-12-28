@@ -9,12 +9,16 @@ use crate::{
     protocol::{Result, error_code as code},
     ui,
 };
+#[cfg(windows)]
+pub(crate) use identity::system_executable;
 pub(crate) use identity::{hostname, username};
 #[cfg(windows)]
 pub(crate) use process::Job;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shell::Shell;
+#[cfg(windows)]
+pub(crate) use shell::supported_shells;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,

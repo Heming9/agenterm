@@ -86,8 +86,8 @@ func TestAnonymousWaitRetainsOriginalShellAndRandomName(t *testing.T) {
 	command := "printf x >> '" + strings.ReplaceAll(sideEffectPath, "'", "'\\''") + "'; keep=retained; sleep 0.2; printf once"
 	inspect := `printf '%s' "$keep"`
 	if runtime.GOOS == "windows" {
-		command = "[IO.File]::AppendAllText('" + strings.ReplaceAll(sideEffectPath, "'", "''") + "','x'); $keep='retained'; Start-Sleep -Milliseconds 200; [Console]::Write('once')"
-		inspect = "[Console]::Write($keep)"
+		command = "<nul set /p =x>>\"" + sideEffectPath + "\"\nset keep=retained\nping -n 2 127.0.0.1 >nul\n<nul set /p =once\nexit /b 0"
+		inspect = "<nul set /p =%keep%\nexit /b 0"
 	}
 	result := h.call(t, token, "execute_command", map[string]any{"command": command, "wait_ms": 50}, false).(map[string]any)
 	name, ok := result["session_id"].(string)
@@ -190,7 +190,7 @@ func TestSetupWithoutIDUsesAnonymousLifetimeAndInitialOptions(t *testing.T) {
 			dir := t.TempDir()
 			command := `printf '%s\n' "$SETUP_TEST_VALUE"; pwd`
 			if runtime.GOOS == "windows" {
-				command = "Write-Output $env:SETUP_TEST_VALUE; Get-Location"
+				command = "echo %SETUP_TEST_VALUE%\ncd"
 			}
 			started := h.call(t, token, "execute_command", map[string]any{"setup": map[string]any{"cwd": dir, "env": map[string]string{"SETUP_TEST_VALUE": "initialized"}}, "command": command, "wait_ms": wait}, false).(map[string]any)
 			if _, exists := started["session_id"]; exists != (wait == 0) {

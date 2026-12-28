@@ -14,7 +14,7 @@ import (
 func TestControlProtocolVersionAndRequestLimit(t *testing.T) {
 	s := &runtimeState{clientURL: "ws://example.com/agenterm/client"}
 	handler := s.controlHandler()
-	for _, version := range []string{"", "1", "2", "15"} {
+	for _, version := range []string{"", "1", "2", "15", "16"} {
 		r := httptest.NewRequest("POST", "/v1/config", strings.NewReader("{}"))
 		r.Header.Set(controlVersionHeader, version)
 		w := httptest.NewRecorder()
@@ -44,7 +44,7 @@ func TestExecutionThroughControlAPI(t *testing.T) {
 
 func shortDelayedCommand() string {
 	if runtime.GOOS == "windows" {
-		return `Start-Sleep -Milliseconds 100; Write-Output retained`
+		return "ping -n 2 127.0.0.1 >nul\necho retained"
 	}
 	return `sleep 0.1; printf retained`
 }

@@ -27,7 +27,7 @@ Schema 和行为标注以所连接服务端的 `tools/list` 为准。管理访�
 
 只翻译邀请中的自然语言，不得改写、摘要、增删或重排内容。保留代码块，逐字复制命令、URL、设备令牌和短码。每个原始 URL 都必须作为可见文本显示，不得替换为 Markdown 链接标题。已知用户时区时，按该时区显示过期时间，否则用 UTC，并标注时区。
 
-`create_client` 的每个可选参数均使用默认值，除非用户明确要求其他值；用户未指定任何设置时，使用空对象调用。邀请默认有效 15 分钟（900 秒）。服务端可通过 [`-default-invitation-timeout`](deployment.zh-CN.md#启动参数) 修改默认值。设置 `multi_device: true` 可允许多台设备同时在线。短码启用时，单设备邀请会使用短码链接。复用和兑换规则见[邀请有效期与短码](usage.zh-CN.md#邀请有效期与短码)。在浏览器链接后加上 `.sh` 或 `.ps1` 可获取安装脚本。`connection_mode` 默认是空字符串，由受助端在本机授权时选择模式。设为 `"temporary"` 时，受助端只能同意临时连接或拒绝。
+`create_client` 的每个可选参数均使用默认值，除非用户明确要求其他值；用户未指定任何设置时，使用空对象调用。邀请默认有效 15 分钟（900 秒）。服务端可通过 [`-default-invitation-timeout`](deployment.zh-CN.md#启动参数) 修改默认值。设置 `multi_device: true` 可允许多台设备同时在线。短码启用时，单设备邀请会使用短码链接。复用和兑换规则见[邀请有效期与短码](usage.zh-CN.md#邀请有效期与短码)。在浏览器链接后加上 `.sh` 或 `.cmd` 可获取安装脚本。`connection_mode` 默认是空字符串，由受助端在本机授权时选择模式。设为 `"temporary"` 时，受助端只能同意临时连接或拒绝。
 
 ### 错误原因码
 
@@ -65,7 +65,7 @@ Agenterm 的工具失败会在错误说明和 `isError` 之外提供 `_meta["age
 - 用顶级 `session_id` 复用存活终端并保留 shell 状态，不能同时传入 `setup`。终端忙碌时返回 `session_busy`。
 - 省略会话 ID 时，执行使用匿名终端。命令先完成则关闭，等待先到期则保留。`wait_ms` 从客户端接纳命令起计时，默认 `10000` 毫秒，范围 `0–20000`。设为 `0` 会立即保留匿名终端。调用方停止等待后，已接纳的命令可以继续执行。
 
-从 `list_client` 的 `client_info.default_shell` 查看默认解释器。`supported_shells` 列出可显式选择的值，为空时省略 `setup.shell`。Windows 默认使用 PowerShell，也可在创建终端时选择 `cmd`。复用会话时，按 `session_list` 返回的 `shell` 编写命令。例如，依次调用两次 `execute_command`，第二次会输出 `hello`。
+从 `list_client` 的 `client_info.default_shell` 查看默认解释器。`supported_shells` 列出可显式选择的值，为空时省略 `setup.shell`。Windows 默认使用 `cmd`，只有设备声明支持 `powershell` 时才可显式选择它。复用会话时，按 `session_list` 返回的 `shell` 编写命令。例如，依次调用两次 `execute_command`，第二次会输出 `hello`。
 
 ```json
 {"setup":{"shell":"cmd","session_id":"batch"},"command":"set DEMO=hello"}
@@ -109,4 +109,4 @@ CMD 将每条命令作为 UTF-8 批处理脚本执行。`for` 变量写作 `%%i`
 
 ## 文件传输
 
-临时和持久连接均支持 `p2p_transfer_start`。多设备令牌须传入 `client_id`。`waiting_for_agent` 表示远端组件已注册。按 Agent 的实际执行环境运行对应私密脚本，再用脚本返回的 `executable` 路径查询状态，等到 `connected` 后开始复制。详见 [P2P 组件说明](../components/p2p-cli/README.md)。
+临时和持久连接均支持 `p2p_transfer_start`。多设备令牌须传入 `client_id`。`waiting_for_agent` 表示远端组件已注册。在 Windows 上把 `cmd_script` 保存为私有临时 `.cmd` 文件，用 `cmd.exe /d /c` 运行后删除。在 macOS 和 Linux 上用 `sh` 执行 `shell_script`。用脚本返回的 `executable` 路径查询状态，等到 `connected` 后开始复制。详见 [P2P 组件说明](../components/p2p-cli/README.md)。

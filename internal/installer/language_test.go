@@ -54,7 +54,7 @@ func TestShellInstallerLanguage(t *testing.T) {
 }
 
 func TestInstallerResourceReferences(t *testing.T) {
-	for _, name := range []string{"install.sh", "install.ps1"} {
+	for _, name := range []string{"install.sh", "install.cmd"} {
 		template, err := content.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -73,6 +73,27 @@ func TestInstallerResourceReferences(t *testing.T) {
 		}
 		if strings.Contains(string(script), "@LOGO_") || strings.Contains(string(script), "@WORDMARK_") || strings.Contains(string(script), "@COLOR_") {
 			t.Errorf("%s: unresolved theme marker", name)
+		}
+	}
+}
+
+func TestCMDInstallerMessages(t *testing.T) {
+	script, err := Script("install.cmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(script)
+	if strings.Contains(strings.ReplaceAll(body, "\r\n", ""), "\n") || strings.Contains(body, "installer.") || strings.Contains(strings.ToLower(body), "powershell") {
+		t.Fatal("CMD installer must be CRLF and self-contained")
+	}
+	for _, match := range regexp.MustCompile(`set "k[0-9]+=([^\r\n]*)"`).FindAllStringSubmatch(body, -1) {
+		if strings.ContainsAny(match[1], "\"%^&|<>()!") {
+			t.Fatalf("CMD message contains a metacharacter: %q", match[1])
+		}
+	}
+	for _, lang := range []string{"zh-CN", "en"} {
+		if !strings.Contains(body, i18n.Text(lang, "installer.client.authorization.version")) {
+			t.Fatalf("missing %s authorization warning", lang)
 		}
 	}
 }

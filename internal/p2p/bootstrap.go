@@ -19,8 +19,8 @@ import (
 //go:embed bootstrap.sh
 var shellTemplate string
 
-//go:embed bootstrap.ps1
-var powershellTemplate string
+//go:embed bootstrap.cmd
+var cmdTemplate string
 
 type Artifact struct {
 	Platform string `json:"platform"`
@@ -99,17 +99,24 @@ func (m Manifest) Supports(platform, arch string) bool {
 	return false
 }
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// Percent escapes are interpreted inside double-quoted batch literals too.
+func cmdURL(s string) string {
+	s = strings.NewReplacer("\"", "%22", "\n", "%0A", "\r", "%0D").Replace(s)
+	return strings.ReplaceAll(s, "%", "%%")
+}
 
 // Scripts embed only a short-lived local credential. The remote credential is
-// supplied through an environment variable by Client and never in its log label.
+// supplied separately by Client and never included in the generated script.
 func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (string, string) {
-	var shCases, psCases strings.Builder
+	var shCases, cmdCases strings.Builder
 	for _, a := range m.Artifacts {
 		key := a.Platform + "/" + a.Arch
 		url := strings.TrimRight(base, "/") + "/p2p/downloads/" + a.File
 		fmt.Fprintf(&shCases, "  %s) url=%s; expected=%s; source=%s ;;\n", key, shQuote(url), shQuote(strings.ToLower(a.SHA256)), shQuote(a.File))
-		fmt.Fprintf(&psCases, "  %s { $url=%s; $expected=%s; $source=%s }\n", psQuote(key), psQuote(url), psQuote(strings.ToLower(a.SHA256)), psQuote(a.File))
+		if a.Platform == "windows" {
+			fmt.Fprintf(&cmdCases, "if /i \"%%PROCESSOR_ARCHITECTURE%%\"==\"%s\" (\n  set \"url=%s\"\n  set \"expected=%s\"\n)\n", a.Arch, cmdURL(url), strings.ToLower(a.SHA256))
+		}
 	}
 	mode := "background"
 	if foreground {
@@ -128,6 +135,20 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 	}
 	replacements := []string{"@VERSION@", m.Version, "@CONFIG_B64@", encoded, "@MODE@", mode, "@SESSION@", parameters.Session}
 	sh := strings.NewReplacer(append(replacements, "@ASSET_CASES@", shCases.String())...).Replace(shellTemplate)
-	ps := strings.NewReplacer(append(replacements, "@ASSET_CASES@", psCases.String())...).Replace(powershellTemplate)
-	return sh, ps
+	// Keep both the batch command length and certutil input lines bounded.
+	// Remote launches already have a private config.json in their workspace.
+	var configLines strings.Builder
+	flags := ""
+	if foreground {
+		flags = "--foreground"
+	} else if !stop {
+		for len(encoded) > 0 {
+			n := min(64, len(encoded))
+			fmt.Fprintf(&configLines, ">>\"%%work%%\\config.b64\" echo %s\n", encoded[:n])
+			encoded = encoded[n:]
+		}
+	}
+	cmd := strings.NewReplacer(append(replacements,
+		"@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
+	return sh, strings.ReplaceAll(cmd, "\n", "\r\n")
 }

@@ -40,7 +40,7 @@ agenterm-cli://authorize?url=https%3A%2F%2Fexample.com%2Fagenterm%2Fc%2FABC123
 The CLI displays the destination server and waits for approval before redeeming
 the code or connecting. Legacy `connect` links still open in the updated CLI, but
 their mode is ignored. Older clients reject the new browser link. The installer
-requires CLI 0.21.0 or newer before passing connection credentials. After
+requires CLI 0.22.0 or newer before passing connection credentials. After
 upgrading, authorize a persistent connection from the new CLI to refresh the registered handler.
 The former GUI's `agenterm:` scheme is not claimed by this terminal client.
 
@@ -105,15 +105,13 @@ natural terminal scrollback and command completion footers.
   retained for up to thirty minutes. Canceling an API waiter does not kill the
   accepted command. Concurrent network requests are bounded.
 - Unix PTYs and Windows pipes with a kill-on-close Job Object. Windows defaults
-  to PowerShell. Set `setup.shell` to `cmd` to run UTF-8 batch scripts in a
-  persistent Command Prompt. See [terminal sessions](../../docs/mcp-tools.md#terminal-sessions).
+  to a persistent Command Prompt that runs UTF-8 batch scripts. Available
+  PowerShell installations can be selected with `setup.shell` set to `powershell`. See [terminal sessions](../../docs/mcp-tools.md#terminal-sessions).
 - P2P file transfers through the server's `p2p_transfer_start` tool. The client
   runs the verified native helper in the foreground and stops it when the
   WebSocket connection ends.
-  On Windows, P2P start/stop scripts use Windows PowerShell's default module
-  search path rather than inheriting `PSModulePath` from a PowerShell 7 parent.
-  This is scoped to the bootstrap child and does not change the user's module
-  configuration or execution policy.
+  Windows installation and P2P use CMD, curl.exe, certutil.exe and findstr.exe.
+  PowerShell is optional and only runs for explicitly selected sessions.
 
 ## Networking and portability
 

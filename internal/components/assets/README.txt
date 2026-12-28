@@ -32,10 +32,9 @@ CLI/P2P endpoints offer tar.xz, Unix tar.gz, Windows ZIP, and the raw executable
 Each downloadable filename also supports a .sha256 endpoint. Installers verify
 archive downloads and the final executable against its source SHA-256.
 
-Installers probe an embedded tiny XZ archive with the target's tar implementation.
-macOS/Linux select tar.xz, then tar.gz, then the raw binary. Windows selects
-XZ-capable tar.exe, then Expand-Archive/ZIP, then the raw .exe. No decompressor
-needs to be installed. Cache validation always uses the executable's source hash.
+macOS/Linux probe tar support and select tar.xz, then tar.gz, then the raw
+binary. Windows CMD installers and P2P scripts download the raw .exe directly
+with curl.exe and verify SHA-256 with certutil.exe and findstr.exe. Cache validation always uses the executable's source hash.
 
 A release with existing CLI binaries can use --client-dir and --download-output.
 The Go packer and HTTP download path share the deterministic per-file encoders.

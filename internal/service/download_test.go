@@ -76,7 +76,8 @@ func TestReleaseDownloads(t *testing.T) {
 		status int
 	}{
 		{"/downloads/v1.2.3/install.sh", 200},
-		{"/downloads/v1.2.3/install.ps1", 200},
+		{"/downloads/v1.2.3/install.cmd", 200},
+		{"/downloads/v1.2.3/install.ps1", 404},
 		{"/downloads/v1.2.3/SHA256SUMS", 200},
 		{"/downloads/v1.2.3/agenterm-client-cli-linux-amd64.tar.xz", 200},
 		{"/downloads/v1.2.3/agenterm-client-cli-windows-arm64.tar.xz", 404},

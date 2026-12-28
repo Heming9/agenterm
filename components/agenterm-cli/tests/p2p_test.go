@@ -54,16 +54,16 @@ func TestRustCLIP2PBootstrapLifecycle(t *testing.T) {
 			started := filepath.Join(dir, "start.txt")
 			stopped := filepath.Join(dir, "stop.txt")
 			sh := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-			ps := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 			script := "printf '%s' \"$AGENTERM_P2P_CONFIG_B64\" > " + sh(started) + "\n"
 			stopScript := "printf stopped > " + sh(stopped)
 			if runtime.GOOS == "windows" {
-				script = "[IO.File]::WriteAllText(" + ps(started) + ", $env:AGENTERM_P2P_CONFIG_B64)\n"
-				stopScript = "[IO.File]::WriteAllText(" + ps(stopped) + ", 'stopped')"
+				quote := func(s string) string { return "\"" + strings.ReplaceAll(s, "%", "%%") + "\"" }
+				script = "@echo off\r\nchcp 65001 >nul\r\ntype \"%~dp0config.json\" >" + quote(started) + "\r\n"
+				stopScript = "@echo off\r\nchcp 65001 >nul\r\necho stopped >" + quote(stopped) + "\r\n"
 			}
 			switch {
 			case action != "complete" && runtime.GOOS == "windows":
-				script += "Start-Sleep -Seconds 60\n"
+				script += "ping.exe -n 61 127.0.0.1 >nul\r\n"
 			case action != "complete":
 				script += "sleep 60\n"
 			case runtime.GOOS != "windows":
@@ -77,8 +77,12 @@ func TestRustCLIP2PBootstrapLifecycle(t *testing.T) {
 			if err := f.peer.WriteJSON(start); err != nil {
 				t.Fatal(err)
 			}
-			if string(waitForP2PFile(t, started)) != config {
-				t.Fatal("bootstrap did not receive the negotiation parameters in its environment")
+			want := config
+			if runtime.GOOS == "windows" {
+				want = "private negotiation test config"
+			}
+			if string(waitForP2PFile(t, started)) != want {
+				t.Fatal("bootstrap did not receive the negotiation parameters privately")
 			}
 			switch action {
 			case "stop":
@@ -119,10 +123,14 @@ func TestRustCLIP2PBootstrapReportsFailureDiagnostic(t *testing.T) {
 	script := "printf 'AGENTERM_P2P_STAGE=download\\nDownload dependency failed\\n%s\\n' \"$AGENTERM_P2P_CONFIG_B64\" >&2\nexit 7"
 	stop := "exit 0"
 	if runtime.GOOS == "windows" {
-		script = "[Console]::Error.WriteLine('AGENTERM_P2P_STAGE=download'); [Console]::Error.WriteLine('Download dependency failed'); [Console]::Error.WriteLine($env:AGENTERM_P2P_CONFIG_B64); exit 7"
-	}
-	if runtime.GOOS == "windows" {
-		script = strings.Replace(script, "exit 7", `[Console]::Error.WriteLine('{"event":"connection_failed","error_code":"tls_handshake_failed"}'); exit 7`, 1)
+		script = "@echo off\r\n" + strings.ReplaceAll(`echo AGENTERM_P2P_STAGE=download
+echo Download dependency failed
+type "%~dp0config.json"
+echo.
+echo {"event":"connection_failed","error_code":"tls_handshake_failed"}
+exit /b 7
+`, "\n", "\r\n")
+		stop = "exit /b 0\r\n"
 	} else {
 		script = strings.Replace(script, "exit 7", `printf '%s\n' '{"event":"connection_failed","error_code":"tls_handshake_failed"}' >&2`+"\nexit 7", 1)
 	}

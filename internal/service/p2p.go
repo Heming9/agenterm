@@ -39,16 +39,16 @@ type p2pStartData struct {
 	Pending     bool
 }
 type p2pStartResult struct {
-	ConnectionID     string                  `json:"connection_id,omitempty"`
-	LocalClientID    string                  `json:"local_client_id,omitempty"`
-	RemoteClientID   string                  `json:"remote_client_id,omitempty"`
-	State            string                  `json:"state"`
-	ShellScript      string                  `json:"shell_script,omitempty"`
-	PowershellScript string                  `json:"powershell_script,omitempty"`
-	Error            string                  `json:"error,omitempty"`
-	ErrorCode        string                  `json:"error_code,omitempty"`
-	Diagnostic       *protocol.P2PDiagnostic `json:"diagnostic,omitempty"`
-	Retryable        bool                    `json:"retryable,omitempty"`
+	ConnectionID   string                  `json:"connection_id,omitempty"`
+	LocalClientID  string                  `json:"local_client_id,omitempty"`
+	RemoteClientID string                  `json:"remote_client_id,omitempty"`
+	State          string                  `json:"state"`
+	ShellScript    string                  `json:"shell_script,omitempty"`
+	CMDScript      string                  `json:"cmd_script,omitempty"`
+	Error          string                  `json:"error,omitempty"`
+	ErrorCode      string                  `json:"error_code,omitempty"`
+	Diagnostic     *protocol.P2PDiagnostic `json:"diagnostic,omitempty"`
+	Retryable      bool                    `json:"retryable,omitempty"`
 }
 type p2pRoom struct {
 	id, owner, localToken, remoteToken, localID, remoteID, commandID string
@@ -167,11 +167,11 @@ func (s *runtimeState) startP2P(ctx context.Context, in p2pStartInput) (p2pStart
 		s.p2pRooms[room.id] = room
 		base := publicBase(s.clientURL)
 		remoteConfig := p2pConfig(base, room, true)
-		sh, ps := p2p.Scripts(in.Manifest, base, nil, true, false)
-		stopSh, stopPS := p2p.Scripts(in.Manifest, base, remoteConfig, false, true)
+		sh, cmd := p2p.Scripts(in.Manifest, base, nil, true, false)
+		stopSh, stopCMD := p2p.Scripts(in.Manifest, base, remoteConfig, false, true)
 		script, stopScript := sh, stopSh
 		if c.info.Environment.Platform == "windows" {
-			script, stopScript = ps, stopPS
+			script, stopScript = cmd, stopCMD
 		}
 		message = &protocol.Message{Type: "p2p_start", ID: room.commandID, P2P: &protocol.P2PLaunch{Script: script, StopScript: stopScript, ConfigBase64: base64.StdEncoding.EncodeToString(p2pConfig(base, room, true))}}
 	}
@@ -379,8 +379,8 @@ func (s *frontend) p2pTransferStart(ctx context.Context, secret string, args p2p
 	if data.Diagnostic != nil {
 		return p2pFailureResult(data.Diagnostic, data.Pending), nil
 	}
-	sh, ps := p2p.Scripts(manifest, data.BaseURL, data.LocalConfig, false, false)
-	return p2pStartResult{ConnectionID: data.Session, LocalClientID: data.LocalID, RemoteClientID: data.RemoteID, State: "waiting_for_agent", ShellScript: sh, PowershellScript: ps}, nil
+	sh, cmd := p2p.Scripts(manifest, data.BaseURL, data.LocalConfig, false, false)
+	return p2pStartResult{ConnectionID: data.Session, LocalClientID: data.LocalID, RemoteClientID: data.RemoteID, State: "waiting_for_agent", ShellScript: sh, CMDScript: cmd}, nil
 }
 
 func p2pFailureResult(diagnostic *protocol.P2PDiagnostic, pending bool) p2pStartResult {

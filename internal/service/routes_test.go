@@ -86,11 +86,11 @@ func TestURLPrefixEndToEnd(t *testing.T) {
 			}
 			base := origin + prefix
 			decoded, _ := protocol.Decode(issued["client_token"].(string))
-			shell, powershell := installCommands(issued["client_token"].(string), "")
-			for i, command := range []string{shell, powershell} {
+			shell, windows := installCommands(issued["client_token"].(string), "")
+			for i, command := range []string{shell, windows} {
 				path := "/c/" + decoded.Secret
 				if i == 1 {
-					path += ".ps1"
+					path += ".cmd"
 				} else {
 					path += ".sh"
 				}

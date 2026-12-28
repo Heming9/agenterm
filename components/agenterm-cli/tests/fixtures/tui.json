@@ -1,5 +1,5 @@
 {
-  "version": "0.21.0",
+  "version": "0.22.0",
   "screens": [
     {
       "language": "en",
@@ -7,9 +7,9 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0                                                  Disconnected",
+        " Agenterm v0.22.0                                                  Disconnected",
         " ──────────────────────────────────────────────────────────────────────────────",
-        "  ╭────╮  Welcome to Agenterm v0.21.0.0000000",
+        "  ╭────╮  Welcome to Agenterm v0.22.0.0000000",
         "  │ >_<   - sha256: ########......########",
         "  ╰────╯  - https://github.com/Heming9/agenterm",
         " Token or code:",
@@ -31,7 +31,7 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0                                                  Disconnected",
+        " Agenterm v0.22.0                                                  Disconnected",
         " ──────────────────────────────────────────────────────────────────────────────",
         "⚠️ Warning: Remote control authorization",
         "Server: http://example.com",
@@ -55,7 +55,7 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0 ws://127.0.0.1:18743/agente…/abc123  ·  Connected (temporary)",
+        " Agenterm v0.22.0 ws://127.0.0.1:18743/agente…/abc123  ·  Connected (temporary)",
         " ──────────────────────────────────────────────────────────────────────────────",
         "12:34:56 $ printf '你好 world\\n'",
         "▾ 你好 world",
@@ -79,9 +79,9 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0 ws://127.0.0.1:18743/agente…/abc123  ·  Connected (temporary)",
+        " Agenterm v0.22.0 ws://127.0.0.1:18743/agente…/abc123  ·  Connected (temporary)",
         " ──────────────────────────────────────────────────────────────────────────────",
-        "  ╭────╮  Welcome to Agenterm v0.21.0.0000000",
+        "  ╭────╮  Welcome to Agenterm v0.22.0.0000000",
         "  │ >_<   - sha256: ########......########",
         "  ╰────╯  - https://github.com/Heming9/agenterm",
         "12:34:56 Connecting to server ws://127.0.0.1:18743/agenterm/client/abc123",
@@ -103,9 +103,9 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0                                                        已断开",
+        " Agenterm v0.22.0                                                        已断开",
         " ──────────────────────────────────────────────────────────────────────────────",
-        "  ╭────╮  欢迎使用 Agenterm v0.21.0.0000000",
+        "  ╭────╮  欢迎使用 Agenterm v0.22.0.0000000",
         "  │ >_<   - sha256: ########......########",
         "  ╰────╯  - https://github.com/Heming9/agenterm",
         " 连接 Token / 短码：",
@@ -127,7 +127,7 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0                                                        已断开",
+        " Agenterm v0.22.0                                                        已断开",
         " ──────────────────────────────────────────────────────────────────────────────",
         "⚠️ 警告：远程控制授权提醒",
         "服务器：http://example.com",
@@ -151,7 +151,7 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0 ws://127.0.0.1:18743/agenterm/client/abc123  ·  已连接 (临时)",
+        " Agenterm v0.22.0 ws://127.0.0.1:18743/agenterm/client/abc123  ·  已连接 (临时)",
         " ──────────────────────────────────────────────────────────────────────────────",
         "12:34:56 $ printf '你好 world\\n'",
         "▾ 你好 world",
@@ -175,9 +175,9 @@
       "width": 80,
       "height": 16,
       "rows": [
-        " Agenterm v0.21.0 ws://127.0.0.1:18743/agenterm/client/abc123  ·  已连接 (临时)",
+        " Agenterm v0.22.0 ws://127.0.0.1:18743/agenterm/client/abc123  ·  已连接 (临时)",
         " ──────────────────────────────────────────────────────────────────────────────",
-        "  ╭────╮  欢迎使用 Agenterm v0.21.0.0000000",
+        "  ╭────╮  欢迎使用 Agenterm v0.22.0.0000000",
         "  │ >_<   - sha256: ########......########",
         "  ╰────╯  - https://github.com/Heming9/agenterm",
         "12:34:56 正在连接服务器 ws://127.0.0.1:18743/agenterm/client/abc123",

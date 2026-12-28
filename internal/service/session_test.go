@@ -18,7 +18,7 @@ func TestFullClientRejectsAnonymousAndMissingNamedTerminals(t *testing.T) {
 	connectExecutionClient(t, h, token)
 	initialize, overwrite, inspect := "keep=initial", "keep=unexpected", "printf '%s' \"$keep\""
 	if runtime.GOOS == "windows" {
-		initialize, overwrite, inspect = "$keep='initial'", "$keep='unexpected'", "Write-Output $keep"
+		initialize, overwrite, inspect = "set keep=initial", "set keep=unexpected", "echo %keep%"
 	}
 	first := h.call(t, token, "execute_command", map[string]any{"setup": map[string]any{"session_id": "original"}, "command": initialize}, false).(map[string]any)
 	for range 9 {

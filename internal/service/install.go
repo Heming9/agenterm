@@ -6,8 +6,6 @@ import (
 	"agenterm/internal/installer"
 	"agenterm/internal/protocol"
 	"agenterm/internal/version"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -17,13 +15,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf16"
 )
 
 var validDownloadTag = regexp.MustCompile(`^v[0-9A-Za-z._+-]+$`)
 var validInstallCredential = regexp.MustCompile(`^(?:[A-Za-z0-9]{6}|[A-Za-z0-9_-]{14})$`)
 var safeShellURL = regexp.MustCompile(`^[A-Za-z0-9._~:/%-]+$`)
-var safeWindowsURL = regexp.MustCompile(`^[A-Za-z0-9._~:/-]+$`)
 
 const shortCodeLength = 6
 const clientDownloadPath = "/downloads/client/"
@@ -77,32 +73,18 @@ func installCommandsForURL(u *url.URL) (string, string) {
 		shellURL = shQuote(shellURL)
 	}
 	shell := fmt.Sprintf("curl -fL %s|sh", shellURL)
-	powershell := `powershell -NoP "irm ` + address + `.ps1|iex"`
-	if !safeWindowsURL.MatchString(address) {
-		// Avoid cmd expansion and shell metacharacters in uncommon URLs.
-		script := "irm " + psQuote(address+".ps1") + "|iex"
-		code := utf16.Encode([]rune(script))
-		bytes := make([]byte, len(code)*2)
-		for i, value := range code {
-			binary.LittleEndian.PutUint16(bytes[i*2:], value)
-		}
-		powershell = "powershell -NoP -EncodedCommand " + base64.StdEncoding.EncodeToString(bytes)
-	}
-	return shell, powershell
+	// CMD prompt syntax (single %). Only enter the download/cleanup block
+	// if we created a fresh directory. The CLI inherits the caller's stdin.
+	windows := `for %i in ("%TEMP%\agenterm.%RANDOM%-%RANDOM%") do (md "%~i" && (curl.exe -q -gfL --url "` + address + `.cmd" -o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"))`
+	return shell, windows
 }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func installerExtension(userAgent string) string {
 	userAgent = strings.ToLower(strings.TrimSpace(userAgent))
 	if strings.HasPrefix(userAgent, "curl/") {
 		return ".sh"
-	}
-	for product := range strings.FieldsSeq(userAgent) {
-		if strings.HasPrefix(product, "powershell/") || strings.HasPrefix(product, "windowspowershell/") {
-			return ".ps1"
-		}
 	}
 	return ""
 }
@@ -126,7 +108,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		credential = strings.TrimSuffix(credential, extension)
 		redeem := r.Method == http.MethodPost
 		if !validInstallCredential.MatchString(credential) ||
-			(extension != "" && (redeem || (extension != ".sh" && extension != ".ps1"))) {
+			(extension != "" && (redeem || (extension != ".sh" && extension != ".cmd"))) {
 			writeNotFound(w)
 			return
 		}
@@ -189,8 +171,8 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 			return
 		}
 		body := strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)
-		if extension == ".ps1" {
-			body = "& {\n" + body + "\n} " + psQuote(value) + " " + psQuote(base) + "\n"
+		if extension == ".cmd" {
+			body = strings.NewReplacer("%~1", value, "%~2", strings.ReplaceAll(base, "%", "%%")).Replace(body)
 		} else {
 			body = "#!/bin/sh\n{\nset -- " + shQuote(value) + " " + shQuote(base) + "\n" + strings.TrimPrefix(body, "#!/bin/sh\n") + "\n}\n"
 		}
@@ -231,7 +213,7 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			writeNotFound(w)
 			return
 		}
-		if name == "install.sh" || name == "install.ps1" {
+		if name == "install.sh" || name == "install.cmd" {
 			script, err := installer.Script(name)
 			if err != nil {
 				writeNotFound(w)

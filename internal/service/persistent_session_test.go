@@ -11,7 +11,7 @@ import (
 
 func TestNamedSessionStateAndFastCommands(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("POSIX commands; Windows coverage uses PowerShell")
+		t.Skip("POSIX commands; Windows coverage uses CMD")
 	}
 	h := newMultiHarness(t, 0)
 	token := h.create(t, false)

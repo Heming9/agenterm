@@ -46,3 +46,17 @@ pub fn username() -> String {
     }
     std::env::var("USERNAME").unwrap_or_else(|_| "unknown".into())
 }
+
+/// Resolve Windows tools from the OS independently of a session's PATH/CWD.
+#[cfg(windows)]
+pub(crate) fn system_executable(name: &str) -> crate::protocol::Result<std::path::PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0u16; 32768];
+    // The destination holds the maximum Windows path, including the terminator.
+    let size = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if size == 0 || size >= buffer.len() {
+        return Err("Windows system directory unavailable".into());
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buffer[..size])).join(name))
+}

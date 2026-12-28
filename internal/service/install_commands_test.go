@@ -54,3 +54,22 @@ func TestInstallCommandsFollowPublicURLProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallWrapperWindowsLauncher(t *testing.T) {
+	for _, tc := range []struct{ url, base string }{
+		{"wss://[2001:db8::1]:7776/a-b_~.x/client", "https://[2001:db8::1]:7776/a-b_~.x"},
+		{"ws://[::1]:7776/client", "[::1]:7776"},
+		{"wss://example.com/tools/remote/client", "https://example.com/tools/remote"},
+	} {
+		token, err := protocol.Encode(protocol.Token{URL: tc.url, Secret: randomBytes(protocol.TokenSecretSize)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line := installCommands(token, "abc123")
+		if !strings.Contains(line, `--url "`+tc.base+`/c/abc123.cmd"`) || !strings.Contains(line, `md "%~i" && (`) ||
+			!strings.Contains(line, `-o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"`) ||
+			strings.ContainsAny(line, "\r\n|") || strings.Contains(line, token) {
+			t.Fatalf("unsafe or incomplete Windows launcher: %q", line)
+		}
+	}
+}

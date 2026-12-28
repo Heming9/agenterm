@@ -75,17 +75,23 @@ fn over_ssh() -> bool {
     std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
 }
 
+#[cfg(windows)]
+fn command() -> Option<Command> {
+    if over_ssh() {
+        return None;
+    }
+    Some(Command::new(
+        crate::terminal::system_executable("clip.exe").ok()?,
+    ))
+}
+
+#[cfg(unix)]
 fn command() -> Option<Command> {
     if over_ssh() {
         return None;
     }
     if cfg!(target_os = "macos") {
         return Some(Command::new("pbcopy"));
-    }
-    if cfg!(windows) {
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile","-NonInteractive","-Command","[Console]::InputEncoding = [System.Text.UTF8Encoding]::new(); Set-Clipboard -Value ([Console]::In.ReadToEnd())"]);
-        return Some(cmd);
     }
     let candidates = [
         ("WAYLAND_DISPLAY", "wl-copy", vec![]),
@@ -164,9 +170,12 @@ fn write_clipboard(text: &str, stopped: &AtomicBool) -> (&'static str, Option<St
                 .stderr(Stdio::null())
                 .spawn()?;
             let mut input = child.stdin.take().unwrap();
-            let text = text.to_owned();
+            #[cfg(windows)]
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            #[cfg(unix)]
+            let bytes = text.as_bytes().to_owned();
             // Writing a large selection must not bypass the process timeout.
-            let writer = std::thread::spawn(move || input.write_all(text.as_bytes()));
+            let writer = std::thread::spawn(move || input.write_all(&bytes));
             let deadline = Instant::now() + Duration::from_secs(5);
             let success = loop {
                 match child.try_wait() {

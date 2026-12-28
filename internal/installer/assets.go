@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-//go:embed install.sh install.ps1
+//go:embed install.sh install.cmd
 var content embed.FS
 
 var resourceKey = regexp.MustCompile(`installer\.[a-z0-9.]+`)
@@ -21,15 +21,15 @@ func Script(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	powershell := strings.HasSuffix(name, ".ps1")
+	cmd := strings.HasSuffix(name, ".cmd")
 	logo := theme.TerminalLogo()
 	wordmark := theme.InstallerWordmark()
 	template := strings.NewReplacer(
 		"@LOGO_TOP@", logo[0], "@LOGO_MIDDLE@", logo[1], "@LOGO_BOTTOM@", logo[2],
 		"@WORDMARK_TOP@", wordmark[0], "@WORDMARK_BOTTOM@", wordmark[1],
 		"@COLOR_PRIMARY_SGR@", theme.PrimarySGR(),
-		"@COLOR_PRIMARY@", theme.InstallerColor("primary", powershell),
-		"@COLOR_SUCCESS@", theme.InstallerColor("success", powershell),
+		"@COLOR_PRIMARY@", theme.InstallerColor("primary"),
+		"@COLOR_SUCCESS@", theme.InstallerColor("success"),
 	).Replace(string(data))
 	unique := make(map[string]string)
 	for _, key := range resourceKey.FindAllString(template, -1) {
@@ -44,5 +44,9 @@ func Script(name string) ([]byte, error) {
 		unique[key] = fmt.Sprintf("k%d", index)
 	}
 	template = resourceKey.ReplaceAllStringFunc(template, func(key string) string { return unique[key] })
-	return []byte(strings.ReplaceAll(template, "@TRANSLATIONS@", i18n.ScriptTranslations(powershell, unique))), nil
+	template = strings.ReplaceAll(template, "@TRANSLATIONS@", i18n.ScriptTranslations(cmd, unique))
+	if cmd {
+		template = strings.ReplaceAll(strings.ReplaceAll(template, "\r\n", "\n"), "\n", "\r\n")
+	}
+	return []byte(template), nil
 }
