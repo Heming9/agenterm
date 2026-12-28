@@ -116,7 +116,7 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 		url := strings.TrimRight(base, "/") + "/p2p/downloads/" + a.File
 		fmt.Fprintf(&shCases, "  %s) url=%s; expected=%s; source=%s ;;\n", key, shQuote(url), shQuote(strings.ToLower(a.SHA256)), shQuote(a.File))
 		if a.Platform == "windows" {
-			fmt.Fprintf(&cmdCases, "if /i \"%%PROCESSOR_ARCHITECTURE%%\"==\"%s\" (\n  set \"url=%s\"\n  set \"expected=%s\"\n)\n", a.Arch, cmdURL(url), strings.ToLower(a.SHA256))
+			fmt.Fprintf(&cmdCases, "if \"%%arch%%\"==\"%s\" (\n  set \"url=%s\"\n  set \"expected=%s\"\n)\n", a.Arch, cmdURL(url), strings.ToLower(a.SHA256))
 		}
 	}
 	mode := "background"
@@ -150,6 +150,7 @@ func Scripts(m Manifest, base string, config []byte, foreground, stop bool) (str
 		}
 	}
 	cmd := strings.NewReplacer(append(replacements,
-		"@DOWNLOAD@", cmdfetch.Script, "@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
+		"@PLATFORM@", cmdfetch.Platform, "@DOWNLOAD@", cmdfetch.Script,
+		"@ASSET_CASES@", cmdCases.String(), "@CMD_CONFIG@", configLines.String(), "@FLAGS@", flags)...).Replace(cmdTemplate)
 	return sh, strings.ReplaceAll(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n", "\r\n")
 }

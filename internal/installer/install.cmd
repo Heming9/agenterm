@@ -3,14 +3,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem Agenterm installer - https://github.com/Heming9/agenterm (Apache-2.0)
 set "ERRORLEVEL="
 set "RANDOM="
-set "sys=%SystemRoot%\System32"
-if defined PROCESSOR_ARCHITEW6432 if exist "%SystemRoot%\Sysnative\curl.exe" set "sys=%SystemRoot%\Sysnative"
+@PLATFORM@
 set "base=%~2"
-set "arch="
-set "native=%PROCESSOR_ARCHITECTURE%"
-if defined PROCESSOR_ARCHITEW6432 set "native=%PROCESSOR_ARCHITEW6432%"
-if /i "%native%"=="AMD64" set "arch=amd64"
-if /i "%native%"=="ARM64" set "arch=arm64"
 if not defined TEMP exit /b 1
 set "work=%TEMP%\agenterm-assistance.%RANDOM%-%RANDOM%-%RANDOM%"
 md "%work%" || exit /b 1

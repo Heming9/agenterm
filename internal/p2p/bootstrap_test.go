@@ -52,7 +52,7 @@ func TestManifestRejectsTamperingAndScriptsKeepCredentialsScoped(t *testing.T) {
 	}
 	_, remote := Scripts(manifest, "https://example.test/custom", nil, true, false)
 	for _, script := range []string{stopCMD, remote} {
-		for _, fragment := range []string{"@MODE@", "@CMD_CONFIG@", "@ASSET_CASES@", "@FLAGS@", "powershell", base64.StdEncoding.EncodeToString(config)[:64]} {
+		for _, fragment := range []string{"@MODE@", "@PLATFORM@", "@DOWNLOAD@", "@CMD_CONFIG@", "@ASSET_CASES@", "@FLAGS@", "powershell", base64.StdEncoding.EncodeToString(config)[:64]} {
 			if strings.Contains(strings.ToLower(script), strings.ToLower(fragment)) {
 				t.Fatalf("unexpected placeholder, interpreter or credentials in CMD script")
 			}
@@ -155,6 +155,10 @@ func main() {
 			}
 			command := exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/c", "start.cmd")
 			command.Dir = dir
+			if !foreground {
+				// The operator may start the background script from a WOW64 prompt.
+				command.Env = append(os.Environ(), "PROCESSOR_ARCHITECTURE=x86", "PROCESSOR_ARCHITEW6432="+strings.ToUpper(runtime.GOARCH))
+			}
 			var stderr bytes.Buffer
 			command.Stderr = &stderr
 			output, err := command.Output()

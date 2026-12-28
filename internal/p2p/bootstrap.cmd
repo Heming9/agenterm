@@ -3,8 +3,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "ERRORLEVEL="
 set "RANDOM="
 set "AGENTERM_P2P_CONFIG_B64="
-set "sys=%SystemRoot%\System32"
 >&2 echo AGENTERM_P2P_STAGE=detect_platform
+@PLATFORM@
 set "expected="
 @ASSET_CASES@
 if not defined expected exit /b 1

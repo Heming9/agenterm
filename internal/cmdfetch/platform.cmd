@@ -1,0 +1,7 @@
+set "sys=%SystemRoot%\System32"
+if defined PROCESSOR_ARCHITEW6432 if exist "%SystemRoot%\Sysnative\curl.exe" set "sys=%SystemRoot%\Sysnative"
+set "arch="
+set "native=%PROCESSOR_ARCHITECTURE%"
+if defined PROCESSOR_ARCHITEW6432 set "native=%PROCESSOR_ARCHITEW6432%"
+if /i "%native%"=="AMD64" set "arch=amd64"
+if /i "%native%"=="ARM64" set "arch=arm64"
