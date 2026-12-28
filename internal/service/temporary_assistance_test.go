@@ -126,9 +126,9 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 		request := ts.URL + protocol.PathPrefix + "/c/" + token.Secret
 		cmd := exec.CommandContext(ctx, "sh", "-c", "body=$(curl -fsSL "+shQuote(request+".sh")+") && sh -c \"$body\"")
 		if runtime.GOOS == "windows" {
-			windows := installCommands(deviceTokenFromControl(control), "").CMD
-			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/v:off")
-			cmd.Stdin = strings.NewReader(windows + "\r\n" + input)
+			// This test drives the noninteractive client over redirected stdin.
+			// TestCMDInvitationInstaller covers the short command with a real console.
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/v:off", "/c", "curl.exe", "-qfgsS", request+".cmd", "-o", "setup.cmd", "&&", "setup.cmd")
 		} else if interactive {
 			cmd = exec.CommandContext(ctx, "sh", "-c", shell)
 		}
@@ -265,14 +265,6 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 		t.Fatal("temporary assistance client did not advertise P2P support")
 	}
 	entries, err := os.ReadDir(temp)
-	// CMD executes the wrapper from its own private download directory.
-	if runtime.GOOS == "windows" && len(entries) == 2 && strings.HasPrefix(entries[1].Name(), "agenterm.") {
-		script := filepath.Join(temp, entries[1].Name(), "run.cmd")
-		if _, err := os.Stat(script); err != nil {
-			t.Fatal(err)
-		}
-		entries = entries[:1]
-	}
 	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "agenterm-assistance.") {
 		t.Fatalf("unexpected temporary installation: %v %v", entries, err)
 	}

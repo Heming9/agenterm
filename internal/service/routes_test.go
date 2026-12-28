@@ -87,7 +87,7 @@ func TestURLPrefixEndToEnd(t *testing.T) {
 			base := origin + prefix
 			decoded, _ := protocol.Decode(issued["client_token"].(string))
 			commands := installCommands(issued["client_token"].(string), "")
-			for ext, command := range map[string]string{".sh": commands.Shell, ".ps1": commands.PowerShell, ".cmd": commands.CMD} {
+			for ext, command := range map[string]string{".sh": commands.Shell, ".ps1": commands.PowerShell, ".win": commands.CMD} {
 				path := "/c/" + decoded.Secret + ext
 				expectedBase := strings.TrimPrefix(base, "http://")
 				if !strings.Contains(command, expectedBase+path) {
@@ -99,6 +99,12 @@ func TestURLPrefixEndToEnd(t *testing.T) {
 				}
 				body, err := io.ReadAll(res.Body)
 				res.Body.Close()
+				if ext == ".win" {
+					if err != nil || res.StatusCode != 200 || string(body) != cmdBootstrap(expectedBase+"/c/"+decoded.Secret) {
+						t.Fatalf("CMD bootstrap lost prefix: status=%d err=%v", res.StatusCode, err)
+					}
+					continue
+				}
 				if err != nil || res.StatusCode != 200 || !strings.Contains(string(body), issued["client_token"].(string)) || !strings.Contains(string(body), base+"/downloads/v1.2.3") {
 					t.Fatalf("installer lost invitation or prefix: status=%d err=%v", res.StatusCode, err)
 				}

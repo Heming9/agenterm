@@ -54,6 +54,8 @@ func TestInstallWrapperRejectsInvalidRequests(t *testing.T) {
 	}{
 		{"GET", "v1.2.3", path, 200},
 		{"GET", "v1.2.3", path + ".cmd", 200},
+		{"GET", "v1.2.3", path + ".win", 200},
+		{"POST", "v1.2.3", path + ".win", 404},
 		{"GET", "v1.2.3", path + ".ps1", 200},
 		{"POST", "v1.2.3", path + ".ps1", 404},
 		{"GET", "v1.2.3", path + ".bat", 404},
@@ -108,7 +110,7 @@ func TestShortLinkAfterRuntimeRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"", ".sh", ".cmd", ".ps1"} {
+	for _, suffix := range []string{"", ".sh", ".cmd", ".ps1", ".win"} {
 		fresh := &runtimeState{enableShortCode: true, clientURL: original.clientURL}
 		w := httptest.NewRecorder()
 		fresh.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+issued["short_code"].(string)+suffix, nil))
@@ -153,5 +155,37 @@ func TestInstallerUsesTokenSecretIndependentlyOfShortCode(t *testing.T) {
 	s.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+decoded.Secret, nil))
 	if strings.Contains(w.Body.String(), token) {
 		t.Fatal("revoked token returned by installer")
+	}
+}
+
+func TestCMDInvitationBootstrap(t *testing.T) {
+	s := &runtimeState{enableShortCode: true, clientURL: "wss://example.com/staging/client"}
+	issued, err := s.createClientMode("", createClientArgs{TimeoutSeconds: 300, ConnectionMode: "temporary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := issued["short_code"].(string)
+	h := s.installWrapper("v1.2.3")
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/c/"+code+".win", nil)
+		r.Host = "untrusted.example"
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+			w.Header().Get("Cache-Control") != "no-store" || w.Header().Get(protocol.ConnectionModeHeader) != "temporary" {
+			t.Fatalf("invalid bootstrap response: %d %v", w.Code, w.Header())
+		}
+		want := ""
+		if method == http.MethodGet {
+			want = cmdBootstrap("https://example.com/staging/c/" + code)
+		}
+		if w.Body.String() != want {
+			t.Fatal("bootstrap must preserve the alias and use only the configured server URL")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shortCodes[code].redemptions != 0 {
+		t.Fatal("fetching the launcher consumed the invitation")
 	}
 }

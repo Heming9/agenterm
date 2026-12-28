@@ -82,10 +82,15 @@ func installCommandsForURL(u *url.URL) installationCommands {
 	if !safeShellURL.MatchString(psURL) {
 		psURL = psQuote(psURL)
 	}
-	// CMD prompt syntax (single %). Only enter the download/cleanup block
-	// if we created a fresh directory. The CLI inherits the caller's stdin.
-	cmd := `for %i in ("%TEMP%\agenterm.%RANDOM%-%RANDOM%") do (md "%~i" && (curl.exe -q -gfL --url "` + address + `.cmd" -o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"))`
+	cmd := "curl -qfgsS " + address + ".win|cmd /d /q"
 	return installationCommands{PowerShell: "irm " + psURL + "|iex", CMD: cmd, Shell: shell}
+}
+
+// A pipe is parsed as interactive input, so batch labels cannot run there.
+// Keep the entire operation in one FOR block. Only run the fully downloaded
+// batch file and reconnect its stdin to the original console for consent.
+func cmdBootstrap(address string) string {
+	return `for %i in ("%TEMP%\agenterm.%RANDOM%-%RANDOM%") do (md "%~i" && (curl.exe -q -gfsS --url "` + address + `.cmd" -o "%~i\run.cmd" && "%~i\run.cmd" <CON & rd /s /q "%~i"))` + "\r\n"
 }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
@@ -124,7 +129,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		credential = strings.TrimSuffix(credential, extension)
 		redeem := r.Method == http.MethodPost
 		if !validInstallCredential.MatchString(credential) ||
-			(extension != "" && (redeem || (extension != ".sh" && extension != ".ps1" && extension != ".cmd"))) {
+			(extension != "" && (redeem || (extension != ".sh" && extension != ".ps1" && extension != ".cmd" && extension != ".win"))) {
 			writeNotFound(w)
 			return
 		}
@@ -167,6 +172,13 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 			serveInvitationPage(w, r, entry, code)
 			return
 		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if extension == ".win" {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(cmdBootstrap(browserInvitationURL(entry.Token, code))))
+			}
+			return
+		}
 		value := entry.Token
 		clientURL := source.URL
 		u, parseErr := url.Parse(clientURL)
@@ -195,7 +207,6 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		default:
 			body = "#!/bin/sh\n{\nset -- " + shQuote(value) + " " + shQuote(base) + "\n" + strings.TrimPrefix(body, "#!/bin/sh\n") + "\n}\n"
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(body))
 		}

@@ -89,6 +89,11 @@ func main() {
 		cmd := exec.CommandContext(ctx, "cmd.exe")
 		// Pass the complete prompt line without Go's standard argv quote escaping.
 		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /q /v:off /c ` + command}
+		if command == launcher {
+			// The short launcher reads consent from CON while CMD reads the pipe.
+			cmd = exec.CommandContext(ctx, "conhost.exe")
+			cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `conhost.exe --headless --width 240 --height 40 cmd.exe /d /q /v:off /c "` + command + `"`}
+		}
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "APPDATA="+cache, "TEMP="+tmp, "TMP="+tmp, "AGENTERM_LANG=en", "NO_PROXY=127.0.0.1")
 		cmd.Env = append(cmd.Env, env...)

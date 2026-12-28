@@ -69,7 +69,10 @@ func TestInstallWrapperWindowsLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 		commands := installCommands(token, "abc123")
-		line := commands.CMD
+		if commands.CMD != "curl -qfgsS "+tc.base+"/c/abc123.win|cmd /d /q" {
+			t.Fatalf("unexpected CMD command: %q", commands.CMD)
+		}
+		line := strings.TrimSuffix(cmdBootstrap(browserInvitationURL(token, "abc123")), "\r\n")
 		wantURL := strings.Replace(tc.url, "/client", "/c/abc123.ps1", 1)
 		wantURL = "http" + strings.TrimPrefix(wantURL, "ws")
 		if strings.Contains(wantURL, "[") {
@@ -79,7 +82,7 @@ func TestInstallWrapperWindowsLauncher(t *testing.T) {
 			t.Fatalf("unexpected PowerShell launcher: %q", commands.PowerShell)
 		}
 		if !strings.Contains(line, `--url "`+tc.base+`/c/abc123.cmd"`) || !strings.Contains(line, `md "%~i" && (`) ||
-			!strings.Contains(line, `-o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"`) ||
+			!strings.Contains(line, `-o "%~i\run.cmd" && "%~i\run.cmd" <CON & rd /s /q "%~i"`) ||
 			strings.ContainsAny(line, "\r\n|") || strings.Contains(line, token) {
 			t.Fatalf("unsafe or incomplete Windows launcher: %q", line)
 		}

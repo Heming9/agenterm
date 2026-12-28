@@ -62,7 +62,7 @@ func TestCreateClientInvitationTimeout(t *testing.T) {
 			}
 			if !isMulti(tc.args) {
 				code := displayShortCode(t, created["display_text"].(string))
-				for i, suffix := range []string{"", ".sh", ".cmd", ".ps1"} {
+				for i, suffix := range []string{"", ".sh", ".cmd", ".ps1", ".win"} {
 					w := httptest.NewRecorder()
 					r := httptest.NewRequest(http.MethodGet, "/c/"+code+suffix, nil)
 					// Check expiration independently of the per-address guessing limit.
@@ -189,7 +189,7 @@ func TestCreateClientDisplayText(t *testing.T) {
 		t.Fatalf("unexpected formatting or multi-device notice: %s", display)
 	}
 	decoded, _ := protocol.Decode(token)
-	for suffix, command := range map[string]string{".sh": commands.Shell, ".cmd": commands.CMD, ".ps1": commands.PowerShell} {
+	for suffix, command := range map[string]string{".sh": commands.Shell, ".win": commands.CMD, ".ps1": commands.PowerShell} {
 		if !strings.Contains(command, "https://example.com/agenterm/c/"+code+suffix) || strings.Contains(command, decoded.Secret) || strings.Contains(command, "Agenterm_") || strings.Contains(command, "/downloads/") {
 			t.Fatalf("invalid %s command in display: %s", suffix, command)
 		}
@@ -215,7 +215,7 @@ func TestInstallCommandsForPublicHost(t *testing.T) {
 	if want := "curl -fL " + base + ".sh|sh"; shell != want {
 		t.Fatalf("shell command = %q, want %q", shell, want)
 	}
-	if !strings.Contains(windows, `curl.exe -q -gfL --url "`+base+`.cmd"`) || strings.ContainsAny(windows, "|\r\n") || strings.Contains(strings.ToLower(windows), "powershell") {
+	if windows != "curl -qfgsS "+base+".win|cmd /d /q" {
 		t.Fatalf("unexpected Windows CMD launcher: %q", windows)
 	}
 
