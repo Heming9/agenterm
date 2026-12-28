@@ -54,30 +54,33 @@ func setMCPHeaders(r *http.Request) {
 	r.ContentLength = int64(len(body))
 }
 
-func invitationBlocks(result *mcp.CallToolResult) (string, string, error) {
-	if result.IsError || result.StructuredContent != nil || len(result.Content) != 2 {
-		return "", "", fmt.Errorf("create_client must return two text blocks without structured content")
+func invitationParts(result *mcp.CallToolResult) (string, string, error) {
+	if result.IsError || result.StructuredContent != nil || len(result.Content) != 1 {
+		return "", "", fmt.Errorf("create_client must return one text block without structured content")
 	}
-	invitation, firstOK := result.Content[0].(*mcp.TextContent)
-	private, secondOK := result.Content[1].(*mcp.TextContent)
-	if !firstOK || !secondOK || invitation.Text == "" {
-		return "", "", fmt.Errorf("missing invitation or control text")
+	block, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		return "", "", fmt.Errorf("missing invitation text")
 	}
-	a := private.Annotations
+	a := block.Annotations
 	if a == nil || len(a.Audience) != 1 || a.Audience[0] != "assistant" || a.Priority != 1 {
-		return "", "", fmt.Errorf("control block must target only the assistant with priority 1")
+		return "", "", fmt.Errorf("invitation result must target only the assistant with priority 1")
 	}
-	_, control, ok := strings.Cut(private.Text, "\ncontrol_token: ")
+	header, display, found := strings.Cut(block.Text, "\n\n--- INVITATION ---\n")
+	if !found || display == "" || strings.Contains(display, "--- INVITATION ---") {
+		return "", "", fmt.Errorf("expected a single boundary before the invitation")
+	}
+	_, control, ok := strings.Cut(header, "\ncontrol_token: ")
 	_, key, valid := strings.Cut(control, ":")
-	if !ok || !valid || key == "" || strings.ContainsAny(control, " \t\r\n") || strings.Contains(invitation.Text, key) {
+	if !ok || !valid || key == "" || strings.ContainsAny(control, " \t\r\n") || strings.Contains(display, key) {
 		return "", "", fmt.Errorf("invalid control credential or key exposed in invitation")
 	}
-	return invitation.Text, control, nil
+	return display, control, nil
 }
 
 func readInvitation(t *testing.T, result *mcp.CallToolResult) (string, string) {
 	t.Helper()
-	display, control, err := invitationBlocks(result)
+	display, control, err := invitationParts(result)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +100,7 @@ func displayDeadline(t *testing.T, display string) time.Time {
 
 func decodeToolResult(name string, result *mcp.CallToolResult) (any, error) {
 	if name == "create_client" && !result.IsError {
-		display, control, err := invitationBlocks(result)
+		display, control, err := invitationParts(result)
 		if err != nil {
 			return nil, err
 		}

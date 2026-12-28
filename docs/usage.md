@@ -41,7 +41,7 @@ For self-hosting, use the MCP address printed at startup and configure your agen
 ## 🤝 Start a remote assistance session
 
 1. Describe the task to your agent and ask it to create an invitation for the target computer.
-2. Privately send the invitation link to the person at the target computer. When the server issues an invitation without a short link, share the connection command for their operating system. Keep the management key and `control_token` with the agent.
+2. Privately send the invitation link to the person at the target computer. When the server issues an invitation without a short link, share the connection command for their operating system. Keep the management key and control credential out of the invitation. The agent hides the control credential by default. You can explicitly ask for the `control_token` separately to keep a copy.
 3. On the target computer, open the invitation link or run the shared connection command. Choose **I have** or **Not yet** to see **Use a connection token** and **Download the client manually** in step 2. If you have the updated Rust CLI, choose **I have**, then **Open terminal app**. Review the server and approve or deny remote control in the CLI.
 4. Keep the agent conversation active while the device connects, then start the task. The other person can see commands and output in the client and disconnect at any time.
 5. Close or disconnect the client when finished.

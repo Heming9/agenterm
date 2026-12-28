@@ -139,14 +139,18 @@ func testRustCLIRealServer(t *testing.T, mode, policy string) {
 		return data
 	}
 	created := callTool("create_client", map[string]any{"connection_mode": policy})
-	if created.StructuredContent != nil || len(created.Content) != 2 {
-		t.Fatal("expected two invitation text blocks")
+	if created.StructuredContent != nil || len(created.Content) != 1 {
+		t.Fatal("expected a single invitation text block")
 	}
-	_, control, ok := strings.Cut(created.Content[1].(*mcp.TextContent).Text, "\ncontrol_token: ")
+	header, display, ok := strings.Cut(created.Content[0].(*mcp.TextContent).Text, "\n\n--- INVITATION ---\n")
+	if !ok {
+		t.Fatal("missing invitation boundary")
+	}
+	_, control, ok := strings.Cut(header, "\ncontrol_token: ")
 	if !ok || control == "" {
 		t.Fatal("missing control credential")
 	}
-	_, invitation, ok := strings.Cut(created.Content[0].(*mcp.TextContent).Text, "\n\nBrowser invitation link:\n")
+	_, invitation, ok := strings.Cut(display, "\n\nBrowser invitation link:\n")
 	line, _, _ := strings.Cut(invitation, "\n")
 	link := line[strings.LastIndexByte(line, ' ')+1:]
 	if !ok || !strings.Contains(link, "/c/") {

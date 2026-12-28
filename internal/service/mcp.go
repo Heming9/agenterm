@@ -320,11 +320,14 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 			if err != nil {
 				return nil, nil, invalidRuntimeResponse(err)
 			}
-			text := connectionDisplayText(credentials.DeviceToken, credentials.ShortCode, a, expires)
+			invitation := connectionDisplayText(credentials.DeviceToken, credentials.ShortCode, a, expires)
+			// Some hosts pass only the first text block to the model. Keep the
+			// credential and invitation together, with a stable display boundary.
+			text := serverText("mcp.private.control.token") + "\ncontrol_token: " + credentials.ControlToken +
+				"\n\n--- INVITATION ---\n" + invitation
 			return &mcp.CallToolResult{Content: []mcp.Content{
-				&mcp.TextContent{Text: text},
 				&mcp.TextContent{
-					Text:        serverText("mcp.private.control.token") + "\ncontrol_token: " + credentials.ControlToken,
+					Text:        text,
 					Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}, Priority: 1},
 				},
 			}}, nil, nil

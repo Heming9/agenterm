@@ -151,7 +151,7 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 		if name == "create_client" {
 			display, control := readInvitation(t, result)
 			if !strings.HasPrefix(display, "Windows one-click connection command:\n") {
-				t.Fatal("create_client must return the invitation first")
+				t.Fatal("create_client must preserve the invitation after the private header")
 			}
 			seen[name] = true
 			return map[string]any{"control_token": control}
