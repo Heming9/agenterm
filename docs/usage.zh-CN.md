@@ -76,7 +76,7 @@ gemini mcp add --transport http --scope user agenterm https://agenterm.net/mcp
 
 发起方可将 `create_client.connection_mode` 设为 `"temporary"`，此时授权菜单只显示临时和拒绝，需要 CLI 0.22.0 或更新版本。
 
-在 Windows 上，将邀请中的一键命令直接粘贴到命令提示符（CMD）中运行。该命令使用交互式 CMD 语法，不能原样保存为批处理文件。安装及 P2P 文件传输使用系统自带的 `curl.exe`、`certutil.exe` 和 `findstr.exe`，无需 PowerShell。
+在 Windows 上，选择与当前窗口对应的一条命令即可。使用 PowerShell 时，粘贴邀请中的 PowerShell 短命令。只有命令提示符（CMD）时，直接在窗口中粘贴 CMD 命令，不能原样保存为批处理文件。两个入口共用同一个 Windows 安装器。通过 CMD 安装、连接、远程执行和 P2P 文件传输全程无需 PowerShell。
 
 Windows、macOS 和 Linux 的安装器与 P2P 工具统一使用 `tar.gz`。系统的 tar 命令无法解压时，直接下载可执行文件。解压前校验压缩包，启动前校验可执行文件，任一 SHA-256 校验失败都会停止。
 

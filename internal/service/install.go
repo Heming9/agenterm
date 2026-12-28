@@ -58,33 +58,49 @@ func installAddress(u *url.URL) string {
 	return u.Host + u.EscapedPath()
 }
 
-func installCommands(token, code string) (string, string) {
+type installationCommands struct {
+	PowerShell, CMD, Shell string
+}
+
+func installCommands(token, code string) installationCommands {
 	u, err := connectionPageURL(token, code)
 	if err != nil {
-		return "", ""
+		return installationCommands{}
 	}
 	return installCommandsForURL(u)
 }
 
-func installCommandsForURL(u *url.URL) (string, string) {
+func installCommandsForURL(u *url.URL) installationCommands {
 	address := installAddress(u)
 	shellURL := address + ".sh"
 	if !safeShellURL.MatchString(shellURL) {
 		shellURL = shQuote(shellURL)
 	}
 	shell := fmt.Sprintf("curl -fL %s|sh", shellURL)
+	// Invoke-RestMethod needs an explicit scheme, including for local HTTP servers.
+	psURL := u.String() + ".ps1"
+	if !safeShellURL.MatchString(psURL) {
+		psURL = psQuote(psURL)
+	}
 	// CMD prompt syntax (single %). Only enter the download/cleanup block
 	// if we created a fresh directory. The CLI inherits the caller's stdin.
-	windows := `for %i in ("%TEMP%\agenterm.%RANDOM%-%RANDOM%") do (md "%~i" && (curl.exe -q -gfL --url "` + address + `.cmd" -o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"))`
-	return shell, windows
+	cmd := `for %i in ("%TEMP%\agenterm.%RANDOM%-%RANDOM%") do (md "%~i" && (curl.exe -q -gfL --url "` + address + `.cmd" -o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"))`
+	return installationCommands{PowerShell: "irm " + psURL + "|iex", CMD: cmd, Shell: shell}
 }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
+func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func installerExtension(userAgent string) string {
 	userAgent = strings.ToLower(strings.TrimSpace(userAgent))
 	if strings.HasPrefix(userAgent, "curl/") {
 		return ".sh"
+	}
+	for product := range strings.FieldsSeq(userAgent) {
+		if strings.HasPrefix(product, "powershell/") || strings.HasPrefix(product, "windowspowershell/") {
+			return ".ps1"
+		}
 	}
 	return ""
 }
@@ -108,7 +124,7 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 		credential = strings.TrimSuffix(credential, extension)
 		redeem := r.Method == http.MethodPost
 		if !validInstallCredential.MatchString(credential) ||
-			(extension != "" && (redeem || (extension != ".sh" && extension != ".cmd"))) {
+			(extension != "" && (redeem || (extension != ".sh" && extension != ".ps1" && extension != ".cmd"))) {
 			writeNotFound(w)
 			return
 		}
@@ -171,9 +187,12 @@ func (s *frontend) installWrapper(tag string) http.Handler {
 			return
 		}
 		body := strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)
-		if extension == ".cmd" {
+		switch extension {
+		case ".ps1":
+			body = "& {\n" + body + "\n} " + psQuote(value) + " " + psQuote(base) + "\n"
+		case ".cmd":
 			body = strings.NewReplacer("%~1", value, "%~2", strings.ReplaceAll(base, "%", "%%")).Replace(body)
-		} else {
+		default:
 			body = "#!/bin/sh\n{\nset -- " + shQuote(value) + " " + shQuote(base) + "\n" + strings.TrimPrefix(body, "#!/bin/sh\n") + "\n}\n"
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -213,14 +232,19 @@ func downloadHandler(tag string, assets fs.FS) http.Handler {
 			writeNotFound(w)
 			return
 		}
-		if name == "install.sh" || name == "install.cmd" {
+		if name == "install.sh" || name == "install.cmd" || name == "install.ps1" {
 			script, err := installer.Script(name)
 			if err != nil {
 				writeNotFound(w)
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			http.ServeContent(w, r, name, time.Time{}, strings.NewReader(strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)))
+			body := strings.ReplaceAll(string(script), "@RELEASE_TAG@", tag)
+			if name == "install.ps1" {
+				// Windows PowerShell 5.1 uses the system code page for BOM-less files.
+				body = "\ufeff" + body
+			}
+			http.ServeContent(w, r, name, time.Time{}, strings.NewReader(body))
 			return
 		}
 		if name != "SHA256SUMS" && !clientAsset.MatchString(strings.TrimSuffix(name, ".sha256")) {

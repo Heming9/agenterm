@@ -86,14 +86,9 @@ func TestURLPrefixEndToEnd(t *testing.T) {
 			}
 			base := origin + prefix
 			decoded, _ := protocol.Decode(issued["client_token"].(string))
-			shell, windows := installCommands(issued["client_token"].(string), "")
-			for i, command := range []string{shell, windows} {
-				path := "/c/" + decoded.Secret
-				if i == 1 {
-					path += ".cmd"
-				} else {
-					path += ".sh"
-				}
+			commands := installCommands(issued["client_token"].(string), "")
+			for ext, command := range map[string]string{".sh": commands.Shell, ".ps1": commands.PowerShell, ".cmd": commands.CMD} {
+				path := "/c/" + decoded.Secret + ext
 				expectedBase := strings.TrimPrefix(base, "http://")
 				if !strings.Contains(command, expectedBase+path) {
 					t.Fatalf("command lost prefix: %s", command)

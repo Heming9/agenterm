@@ -114,7 +114,8 @@ natural terminal scrollback and command completion footers.
   Both probe the system tar.exe for tar.gz support and download the EXE
   directly when extraction is unavailable. Each archive
   is verified before extraction and the EXE is verified before use.
-  PowerShell is optional and only runs for explicitly selected sessions.
+  The optional PowerShell one-liner starts the same installer. The CMD
+  invitation and P2P transfers work without PowerShell.
 
 ## Networking and portability
 

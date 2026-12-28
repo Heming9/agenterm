@@ -52,7 +52,7 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 		writeStatusError(w, http.StatusInternalServerError, "Invalid connection endpoint")
 		return
 	}
-	shell, windows := installCommandsForURL(pageURL)
+	commands := installCommandsForURL(pageURL)
 	query := url.Values{"url": {pageURL.String()}}.Encode()
 	cliURL := "agenterm-cli://authorize?" + query
 	lang := shortLinkLanguage(r.Header.Get("Accept-Language"))
@@ -77,14 +77,15 @@ func serveInvitationPage(w http.ResponseWriter, r *http.Request, entry installer
 	var rendered bytes.Buffer
 	downloadBase := path.Join(path.Dir(path.Dir(pageURL.Path)), clientDownloadPath)
 	if err := shortLinkPage.Execute(&rendered, struct {
-		Windows, Shell, Token, Version    string
+		installationCommands
+		Token, Version                    string
 		Language                          string
 		DownloadBase                      string
 		Text                              map[string]string
 		CountdownLabel, CountdownFallback string
 		Remaining                         int64
 		CLIURL                            template.URL
-	}{windows, shell, entry.Token, version.Current, lang, downloadBase, shortLinkTexts[lang], label, fallback, remaining, template.URL(cliURL)}); err != nil {
+	}{commands, entry.Token, version.Current, lang, downloadBase, shortLinkTexts[lang], label, fallback, remaining, template.URL(cliURL)}); err != nil {
 		writeStatusError(w, http.StatusInternalServerError, "Unable to render invitation page")
 		return
 	}

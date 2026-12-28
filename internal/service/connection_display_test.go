@@ -74,8 +74,8 @@ func TestFrontendFormatsInstructionsFromRetainedRuntime(t *testing.T) {
 			issued := <-legacy.issued
 			token := issued["client_token"].(string)
 			code, _ := issued["short_code"].(string)
-			shell, windows := installCommands(token, code)
-			if !strings.HasPrefix(text, "Windows one-click connection command (CMD):\n```\n"+windows+"\n```") || !strings.Contains(text, "macOS / Linux one-click connection command:\n```\n"+shell+"\n```") || !strings.Contains(text, "How to connect:") || !strings.Contains(text, "Invitation validity: 120 seconds") {
+			commands := installCommands(token, code)
+			if !strings.HasPrefix(text, "Windows one-click connection command (PowerShell):\n```\n"+commands.PowerShell+"\n```\n\nWindows one-click connection command (CMD):\n```\n"+commands.CMD+"\n```") || !strings.Contains(text, "macOS / Linux one-click connection command:\n```\n"+commands.Shell+"\n```") || !strings.Contains(text, "How to connect:") || !strings.Contains(text, "Invitation validity: 120 seconds") {
 				t.Fatal("retained runtime did not receive the new frontend template")
 			}
 			if strings.Contains(text, "Multi-device mode:") != multi {

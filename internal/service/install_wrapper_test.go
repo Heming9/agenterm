@@ -28,7 +28,7 @@ func testInstallWrapperLifecycle(t *testing.T, multi bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{"/c/" + device.Secret + ".sh", "/c/" + device.Secret + ".cmd"}
+	paths := []string{"/c/" + device.Secret + ".sh", "/c/" + device.Secret + ".cmd", "/c/" + device.Secret + ".ps1"}
 	for _, scriptPath := range paths {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, scriptPath, nil)
@@ -54,7 +54,9 @@ func TestInstallWrapperRejectsInvalidRequests(t *testing.T) {
 	}{
 		{"GET", "v1.2.3", path, 200},
 		{"GET", "v1.2.3", path + ".cmd", 200},
-		{"GET", "v1.2.3", path + ".ps1", 404},
+		{"GET", "v1.2.3", path + ".ps1", 200},
+		{"POST", "v1.2.3", path + ".ps1", 404},
+		{"GET", "v1.2.3", path + ".bat", 404},
 		{"POST", "v1.2.3", path + ".cmd", 404},
 		{"GET", "v1.2.3", path + ".sh", 200},
 		{"POST", "v1.2.3", path + ".sh", 404},
@@ -106,15 +108,12 @@ func TestShortLinkAfterRuntimeRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh := &runtimeState{enableShortCode: true, clientURL: original.clientURL}
-	for _, tc := range []struct {
-		suffix string
-		want   int
-	}{{"", http.StatusUnauthorized}, {".sh", http.StatusUnauthorized}, {".cmd", http.StatusUnauthorized}} {
+	for _, suffix := range []string{"", ".sh", ".cmd", ".ps1"} {
+		fresh := &runtimeState{enableShortCode: true, clientURL: original.clientURL}
 		w := httptest.NewRecorder()
-		fresh.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+issued["short_code"].(string)+tc.suffix, nil))
-		if w.Code != tc.want {
-			t.Fatalf("%s status %d", tc.suffix, w.Code)
+		fresh.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+issued["short_code"].(string)+suffix, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s status %d", suffix, w.Code)
 		}
 	}
 }
@@ -138,7 +137,7 @@ func TestInstallerUsesTokenSecretIndependentlyOfShortCode(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("short-code lookup: %d", response.Code)
 	}
-	for _, suffix := range []string{".sh", ".cmd"} {
+	for _, suffix := range []string{".sh", ".cmd", ".ps1"} {
 		for i := 0; i < 2; i++ {
 			w := httptest.NewRecorder()
 			s.installWrapper("v1.2.3").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+decoded.Secret+suffix, nil))

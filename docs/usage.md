@@ -76,7 +76,7 @@ Persistent authorization keeps a reusable client in the following directories:
 
 The sender can set `create_client.connection_mode` to `"temporary"` so the authorization menu offers temporary approval or denial. This requires CLI 0.22.0 or later.
 
-On Windows, paste the invitation command directly into an interactive Command Prompt (CMD). Its syntax differs from a saved batch file. Installation and P2P use Windows `curl.exe`, `certutil.exe` and `findstr.exe` and require no PowerShell.
+On Windows, run just one command. Paste the short PowerShell command in PowerShell, or paste the CMD command directly into an interactive Command Prompt. The CMD command uses interactive syntax and cannot be saved as a batch file verbatim. Both commands start the same Windows installer. The CMD path supports installation, connection, remote execution and P2P transfers without PowerShell.
 
 On Windows, macOS and Linux, the installer and P2P helper use tar.gz if the system tar command can extract it. Otherwise they download the executable directly. They verify the archive before extraction and the executable before launch. A failed SHA-256 check stops the download process.
 

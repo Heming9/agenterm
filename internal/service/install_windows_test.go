@@ -79,7 +79,8 @@ func main() {
 		t.Fatal(err)
 	}
 	token := issued["client_token"].(string)
-	_, launcher := installCommands(token, "")
+	commands := installCommands(token, "")
+	launcher := commands.CMD
 	cache := filepath.Join(root, "roaming")
 	run := func(command string, env ...string) (string, error) {
 		t.Helper()
@@ -128,6 +129,18 @@ func main() {
 	}
 	if out, err := run(launcher, "AGENTERM_LANG=zh-CN"); err != nil || count.Load() != 1 || !strings.Contains(out, target+" lang=zh-CN") || !strings.Contains(out, "本地客户端校验通过") {
 		t.Fatalf("cache or translation failure: %v\n%s", err, out)
+	}
+	for _, name := range []string{"powershell.exe", "pwsh.exe"} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath(name); err != nil {
+				t.Skip("PowerShell is optional on CMD-only systems")
+			}
+			line := name + ` -NoProfile -NonInteractive -Command "` + commands.PowerShell + `; exit $LASTEXITCODE"`
+			out, err := run(line, "AGENTERM_TEST_CLIENT_EXIT=7")
+			if err == nil || err.(*exec.ExitError).ExitCode() != 7 || !strings.Contains(out, target+" lang=en") || count.Load() != 1 {
+				t.Fatalf("PowerShell launcher lost stdin, exit status or cache: %v\n%s", err, out)
+			}
+		})
 	}
 	// A standalone script propagates the CLI's exit code directly. The
 	// interactive launcher ends with a separate temporary directory cleanup.

@@ -126,7 +126,7 @@ func testTemporaryAssistanceInstallerCleanup(t *testing.T, mode string) {
 		request := ts.URL + protocol.PathPrefix + "/c/" + token.Secret
 		cmd := exec.CommandContext(ctx, "sh", "-c", "body=$(curl -fsSL "+shQuote(request+".sh")+") && sh -c \"$body\"")
 		if runtime.GOOS == "windows" {
-			_, windows := installCommands(deviceTokenFromControl(control), "")
+			windows := installCommands(deviceTokenFromControl(control), "").CMD
 			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/q", "/v:off")
 			cmd.Stdin = strings.NewReader(windows + "\r\n" + input)
 		} else if interactive {

@@ -97,3 +97,20 @@ func TestCMDInstallerMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerShellUsesCMDInstaller(t *testing.T) {
+	batch, err := Script("install.cmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := Script("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A literal here-string keeps batch variables and bilingual text intact.
+	_, rest, found := strings.Cut(strings.ReplaceAll(string(script), "\r\n", "\n"), "$batch = @'\n")
+	body, _, closed := strings.Cut(rest, "\n'@")
+	if !found || !closed || body != strings.ReplaceAll(string(batch), "\r\n", "\n") {
+		t.Fatal("PowerShell must embed the complete, unmodified CMD installer")
+	}
+}

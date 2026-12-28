@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-//go:embed install.sh install.cmd
+//go:embed install.sh install.cmd install.ps1
 var content embed.FS
 
 var resourceKey = regexp.MustCompile(`installer\.[a-z0-9.]+`)
@@ -21,6 +21,13 @@ func Script(name string) ([]byte, error) {
 	data, err := content.ReadFile(name)
 	if err != nil {
 		return nil, err
+	}
+	if name == "install.ps1" {
+		batch, err := Script("install.cmd")
+		if err != nil {
+			return nil, err
+		}
+		return []byte(strings.Replace(string(data), "@CMD@", string(batch), 1)), nil
 	}
 	cmd := strings.HasSuffix(name, ".cmd")
 	logo := theme.TerminalLogo()

@@ -31,13 +31,16 @@ func TestInstallCommandsFollowPublicURLProtocol(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			shell, windows := installCommands(token, "")
-			for _, cmd := range []string{shell, windows} {
+			commands := installCommands(token, "")
+			for _, cmd := range []string{commands.Shell, commands.CMD} {
 				if strings.Contains(cmd, "https://") != tls || strings.Contains(cmd, "http://") {
 					t.Fatalf("wrong protocol in command: %q", cmd)
 				}
 			}
-			cmd := exec.Command("sh", "-c", shell)
+			if !strings.HasPrefix(commands.PowerShell, "irm "+server.URL+"/c/") || !strings.HasSuffix(commands.PowerShell, ".ps1|iex") {
+				t.Fatalf("wrong PowerShell URL: %q", commands.PowerShell)
+			}
+			cmd := exec.Command("sh", "-c", commands.Shell)
 			cmd.Env = append(os.Environ(), "NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
 			if tls {
 				cert := server.TLS.Certificates[0].Certificate[0]
@@ -65,7 +68,16 @@ func TestInstallWrapperWindowsLauncher(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, line := installCommands(token, "abc123")
+		commands := installCommands(token, "abc123")
+		line := commands.CMD
+		wantURL := strings.Replace(tc.url, "/client", "/c/abc123.ps1", 1)
+		wantURL = "http" + strings.TrimPrefix(wantURL, "ws")
+		if strings.Contains(wantURL, "[") {
+			wantURL = "'" + wantURL + "'"
+		}
+		if commands.PowerShell != "irm "+wantURL+"|iex" {
+			t.Fatalf("unexpected PowerShell launcher: %q", commands.PowerShell)
+		}
 		if !strings.Contains(line, `--url "`+tc.base+`/c/abc123.cmd"`) || !strings.Contains(line, `md "%~i" && (`) ||
 			!strings.Contains(line, `-o "%~i\run.cmd" && "%~i\run.cmd" & rd /s /q "%~i"`) ||
 			strings.ContainsAny(line, "\r\n|") || strings.Contains(line, token) {

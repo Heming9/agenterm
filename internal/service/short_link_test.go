@@ -46,7 +46,7 @@ func TestShortLinkPage(t *testing.T) {
 			code := issued["short_code"].(string)
 			token := issued["client_token"].(string)
 			link := browserInvitationURL(token, code)
-			shell, windows := installCommands(token, code)
+			commands := installCommands(token, code)
 			if link != strings.TrimPrefix(origin, "http://")+prefix+"/c/"+code {
 				t.Fatalf("link: %s", link)
 			}
@@ -182,6 +182,9 @@ func TestShortLinkPage(t *testing.T) {
 				}
 				body := string(data)
 				english := html.UnescapeString(body)
+				if !strings.Contains(english, "Run in PowerShell:") || !strings.Contains(english, "Run in Command Prompt (CMD):") || strings.Index(english, commands.PowerShell) >= strings.Index(english, commands.CMD) {
+					t.Fatal("invitation must show PowerShell first and CMD as an alternative")
+				}
 				if !strings.Contains(english, "Download the client manually") {
 					t.Fatal("English manual download entry is missing")
 				}
@@ -219,7 +222,7 @@ func TestShortLinkPage(t *testing.T) {
 				if !strings.Contains(text, `href="`+wantCLIURL+`"`) || !strings.Contains(text, "打开终端版") {
 					t.Fatalf("missing CLI deep link %q", wantCLIURL)
 				}
-				if res.StatusCode != http.StatusOK || !strings.Contains(text, token) || !strings.Contains(text, windows) || !strings.Contains(text, shell) || strings.Contains(text, issued["control_token"].(string)) {
+				if res.StatusCode != http.StatusOK || !strings.Contains(text, token) || !strings.Contains(text, commands.PowerShell) || !strings.Contains(text, commands.CMD) || !strings.Contains(text, commands.Shell) || strings.Contains(text, issued["control_token"].(string)) {
 					t.Fatalf("page status %d: %s", res.StatusCode, body)
 				}
 				expires, err := time.Parse(time.RFC3339, issued["token_initial_expires_at"].(string))
@@ -393,8 +396,9 @@ func TestInvitationFormats(t *testing.T) {
 				{"", "", "text/html", "<!doctype html>"},
 				{"", "Wget/1.25.0", "text/html", "<!doctype html>"},
 				{"", "curl/8.0", "text/plain", "#!/bin/sh"},
-				{"", powershell, "text/html", "<!doctype html>"},
-				{"", "Mozilla/5.0 (Windows NT 10.0) WindowsPowerShell/5.1", "text/html", "<!doctype html>"},
+				{"", powershell, "text/plain", "& {"},
+				{"", "Mozilla/5.0 (Windows NT 10.0) WindowsPowerShell/5.1", "text/plain", "& {"},
+				{".ps1", "curl/8.0", "text/plain", "& {"},
 				{".sh", powershell, "text/plain", "#!/bin/sh"},
 				{".cmd", "curl/8.0", "text/plain", "@echo off\r\n"},
 			} {

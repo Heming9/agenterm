@@ -355,7 +355,7 @@ func terminalToolResult(out map[string]any, exitFailed bool) *mcp.CallToolResult
 func connectionDisplayText(token, code string, args createClientArgs, expires time.Time) string {
 	expiry := expires.UTC().Format("2006-01-02 15:04:05")
 	link := browserInvitationURL(token, code)
-	shell, windows := installCommands(token, code)
+	commands := installCommands(token, code)
 	label := "Connection token:"
 	tokenAlternative := ""
 	if code != "" {
@@ -363,7 +363,7 @@ func connectionDisplayText(token, code string, args createClientArgs, expires ti
 		tokenAlternative = " or short code above"
 	}
 	connectionSection := label + "\n```\n" + token + "\n```\n\nBrowser invitation link:\nAgenterm invites you to a remote assistance session (open the invitation link in a computer browser): " + link
-	text := fmt.Sprintf(i18n.Text("en", "connection.display.text"), windows, shell, connectionSection, "open the browser invitation link above or run the command for your system.", tokenAlternative, args.TimeoutSeconds, expiry)
+	text := fmt.Sprintf(i18n.Text("en", "connection.display.text"), commands.PowerShell, commands.CMD, commands.Shell, connectionSection, "open the browser invitation link above or run one command that matches your terminal.", tokenAlternative, args.TimeoutSeconds, expiry)
 	if args.ConnectionMode == protocol.TemporaryConnectionMode {
 		text += "\n\n" + i18n.Text("en", "mcp.connection.mode.temporary.notice")
 	}
