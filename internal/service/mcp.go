@@ -200,8 +200,7 @@ func addTargetTool[In interface{ targetToken() string }, Out any](s *frontend, m
 	})
 }
 
-// Each tool declares its success schema explicitly. An untyped nil keeps
-// ordinary tool errors free of fake structured output.
+// An untyped nil keeps text-only results and errors free of structured output.
 func addToolWithErrors[In, Out any](ms *mcp.Server, tool *mcp.Tool, handle mcp.ToolHandlerFor[In, Out]) {
 	mcp.AddTool(ms, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		result, out, err := handle(ctx, req, in)
@@ -299,9 +298,7 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 		timeout.Minimum = new(float64(1))
 		timeout.Maximum = new(float64(maxInvitationTimeoutSeconds))
 		timeout.Default, _ = json.Marshal(defaultTimeout)
-		// Keep the explicit success schema while allowing errors to omit structured output.
-		addToolWithErrors(ms, toolDefinition("create_client", "mcp.create.a.client.connection.token.and.a.one", input), func(ctx context.Context, _ *mcp.CallToolRequest, a createClientArgs) (*mcp.CallToolResult, createClientResult, error) {
-			var zero createClientResult
+		addToolWithErrors(ms, toolDefinition("create_client", "mcp.create.a.client.connection.token.and.a.one", input), func(ctx context.Context, _ *mcp.CallToolRequest, a createClientArgs) (*mcp.CallToolResult, any, error) {
 			principal := ctx.Value(mcpAuthKey{}).(mcpPrincipal)
 			if a.TimeoutSeconds == 0 {
 				a.TimeoutSeconds = defaultTimeout
@@ -309,27 +306,28 @@ func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 			if a.ConnectionMode != "" {
 				config, err := controlCall[runtimeConfig](ctx, s.control, "config", struct{}{})
 				if err != nil {
-					return nil, zero, err
+					return nil, nil, err
 				}
 				if !config.ConnectionModePolicy {
-					return nil, zero, localizedError(protocol.RuntimeIncompatible, "mcp.connection.mode.runtime.required")
+					return nil, nil, localizedError(protocol.RuntimeIncompatible, "mcp.connection.mode.runtime.required")
 				}
 			}
 			credentials, err := controlCall[createClientCredentials](ctx, s.control, "create", createRequest{IP: principal.IP, Args: a})
 			if err != nil {
-				return nil, zero, err
+				return nil, nil, err
 			}
 			expires, err := time.Parse(time.RFC3339, credentials.ExpiresAt)
 			if err != nil {
-				return nil, zero, invalidRuntimeResponse(err)
+				return nil, nil, invalidRuntimeResponse(err)
 			}
 			text := connectionDisplayText(credentials.DeviceToken, credentials.ShortCode, a, expires)
-			out := createClientResult{
-				ControlToken: credentials.ControlToken,
-				DisplayText:  text,
-				ExpiresAt:    credentials.ExpiresAt,
-			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, out, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{
+				&mcp.TextContent{Text: text},
+				&mcp.TextContent{
+					Text:        serverText("mcp.private.control.token") + "\ncontrol_token: " + credentials.ControlToken,
+					Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}, Priority: 1},
+				},
+			}}, nil, nil
 		})
 	}
 	return ms

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -51,22 +50,12 @@ func TestStdioSharesInvitationsWithAuthenticatedHTTP(t *testing.T) {
 	if err != nil || created.IsError {
 		t.Fatalf("create: %v %v", created, err)
 	}
-	var invitation createClientResult
-	data, err := json.Marshal(created.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &invitation); err != nil {
-		t.Fatal(err)
-	}
-	if len(created.Content) != 1 || invitation.DisplayText == "" || created.Content[0].(*mcp.TextContent).Text != invitation.DisplayText {
-		t.Fatal("stdio connection instructions must match structured display_text")
-	}
-	token, err := redeemBrowserInvitation(ctx, displayInvitationLink(t, invitation.DisplayText))
-	if err != nil || token != deviceTokenFromControl(invitation.ControlToken) || token == "" {
+	display, control := readInvitation(t, created)
+	token, err := redeemBrowserInvitation(ctx, displayInvitationLink(t, display))
+	if err != nil || token != deviceTokenFromControl(control) || token == "" {
 		t.Fatalf("HTTP invitation redemption failed: %v", err)
 	}
-	listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_client", Arguments: map[string]any{"control_token": invitation.ControlToken}})
+	listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_client", Arguments: map[string]any{"control_token": control}})
 	if err != nil || listed.IsError {
 		t.Fatalf("stdio target credentials: %v %v", listed, err)
 	}

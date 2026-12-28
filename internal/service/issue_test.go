@@ -43,11 +43,11 @@ func TestCreateClientInvitationTimeout(t *testing.T) {
 			if ownerExpiry.Before(before.Add(tc.want)) || ownerExpiry.After(after.Add(tc.want)) {
 				t.Fatalf("token expiry %s, want lifetime %s", ownerExpiry, tc.want)
 			}
-			expires, err := time.Parse(time.RFC3339, created["expires_at"].(string))
-			if err != nil || !expires.Equal(ownerExpiry.Truncate(time.Second)) {
-				t.Fatalf("expires_at: %v %v", created["expires_at"], err)
+			expires := displayDeadline(t, created["display_text"].(string))
+			if !expires.Equal(ownerExpiry.Truncate(time.Second)) {
+				t.Fatalf("invitation deadline %v differs from runtime expiry %v", expires, ownerExpiry)
 			}
-			if !strings.Contains(created["display_text"].(string), fmt.Sprintf("Invitation validity: %d seconds", int64(tc.want/time.Second))) || !strings.Contains(created["display_text"].(string), expires.UTC().Format("2006-01-02 15:04:05")+" UTC") {
+			if !strings.Contains(created["display_text"].(string), fmt.Sprintf("Invitation validity: %d seconds", int64(tc.want/time.Second))) {
 				t.Fatalf("display does not show configured lifetime and deadline: %v", created["display_text"])
 			}
 			// A pending credential is usable until its deadline.
@@ -171,7 +171,7 @@ func TestCreateClientDisplayText(t *testing.T) {
 			t.Fatalf("display missing %q: %s", part, display)
 		}
 	}
-	if !strings.HasSuffix(display, "Invitation validity: 900 seconds (expires at "+strings.Replace(result["expires_at"].(string), "T", " ", 1)[:19]+" UTC).") {
+	if !strings.HasSuffix(display, "Invitation validity: 900 seconds (expires at "+displayDeadline(t, display).Format(time.DateTime)+" UTC).") {
 		t.Fatalf("unexpected validity footer: %s", display)
 	}
 	sections := strings.Split(display, "\n\n")
@@ -223,45 +223,27 @@ func TestCreateClientDisplayLocalesAndModes(t *testing.T) {
 				if err != nil || result.IsError {
 					t.Fatalf("create_client: %v %v", result, err)
 				}
-				data, err := json.Marshal(result.StructuredContent)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var structured createClientResult
-				if err := json.Unmarshal(data, &structured); err != nil {
-					t.Fatal(err)
-				}
-				var fields map[string]any
-				if err := json.Unmarshal(data, &fields); err != nil {
-					t.Fatal(err)
-				}
-				if len(fields) != 3 || structured.ControlToken == "" || structured.DisplayText == "" || structured.ExpiresAt == "" {
-					t.Fatal("unexpected structured invitation fields")
-				}
-				token := deviceTokenFromControl(structured.ControlToken)
-				link := displayInvitationLink(t, structured.DisplayText)
+				display, control := readInvitation(t, result)
+				token := deviceTokenFromControl(control)
+				link := displayInvitationLink(t, display)
 				var code string
 				if multi {
-					if link != browserInvitationURL(token, "") || strings.Contains(structured.DisplayText, "short code ( ") || strings.Contains(structured.DisplayText, "or short code above") {
+					if link != browserInvitationURL(token, "") || strings.Contains(display, "short code ( ") || strings.Contains(display, "or short code above") {
 						t.Fatal("multi-device output includes a short code")
 					}
 				} else {
-					code = displayShortCode(t, structured.DisplayText)
+					code = displayShortCode(t, display)
 					expected := "Connection token / short code ( " + code + " ):\n```\n" + token + "\n```\n\nBrowser invitation link:\nAgenterm invites you to a remote assistance session (open the invitation link in a computer browser): " + browserInvitationURL(token, code)
-					if !strings.Contains(structured.DisplayText, expected) {
+					if !strings.Contains(display, expected) {
 						t.Fatal("short code is not directly after the token")
 					}
-					if !strings.Contains(structured.DisplayText, "open the browser invitation link above or run the command for your system.") || !strings.Contains(structured.DisplayText, "enter the connection token or short code above.") {
+					if !strings.Contains(display, "open the browser invitation link above or run the command for your system.") || !strings.Contains(display, "enter the connection token or short code above.") {
 						t.Fatal("short-code connection instructions are missing")
 					}
-					if strings.Contains(structured.DisplayText, "Client connection address (single use") {
+					if strings.Contains(display, "Client connection address (single use") {
 						t.Fatal("obsolete short-code URL section remains in display text")
 					}
 				}
-				if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != structured.DisplayText {
-					t.Fatal("MCP text must contain exactly the connection instructions")
-				}
-				display := structured.DisplayText
 				_, powershell := installCommands(token, code)
 				if !strings.HasPrefix(display, "Windows one-click connection command:\n```\n"+powershell+"\n```\n\n") || !strings.Contains(display, "How to connect:\n1.") || !strings.Contains(display, "Invitation validity: 120 seconds") || strings.ContainsAny(display, "*\r\x1b") || strings.Contains(display, "%!") {
 					t.Fatalf("invalid English connection instructions: %s", display)
@@ -297,18 +279,12 @@ func TestManagementCreatesAndUsesClient(t *testing.T) {
 			return res.StatusCode, nil
 		}
 		var payload struct {
-			Result struct {
-				StructuredContent json.RawMessage `json:"structuredContent"`
-				Content           []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
-			} `json:"result"`
+			Result mcp.CallToolResult `json:"result"`
 		}
 		if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		value, err := decodeToolResult(payload.Result.Content[0].Text, payload.Result.IsError, payload.Result.StructuredContent)
+		value, err := decodeToolResult(name, &payload.Result)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -393,17 +369,9 @@ func TestCreateClientMCPWithShortCodesDisabled(t *testing.T) {
 	if err != nil || result.IsError {
 		t.Fatalf("create_client: %v %v", result, err)
 	}
-	data, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	display := fields["display_text"].(string)
-	token := deviceTokenFromControl(fields["control_token"].(string))
-	if len(fields) != 3 || displayInvitationLink(t, display) != browserInvitationURL(token, "") || strings.Contains(display, "short code ( ") {
-		t.Fatalf("invalid result: %v", fields)
+	display, control := readInvitation(t, result)
+	token := deviceTokenFromControl(control)
+	if displayInvitationLink(t, display) != browserInvitationURL(token, "") || strings.Contains(display, "short code ( ") {
+		t.Fatal("invalid invitation with short codes disabled")
 	}
 }

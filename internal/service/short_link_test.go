@@ -452,10 +452,7 @@ func TestShortLinkShowsCurrentTokenLifetime(t *testing.T) {
 	issued := h.call(t, "admin-test", "create_client", map[string]any{"timeout_seconds": 3600}, false).(map[string]any)
 	token := deviceTokenFromControl(issued["control_token"].(string))
 	code := displayShortCode(t, issued["display_text"].(string))
-	expires, err := time.Parse(time.RFC3339, issued["expires_at"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
+	expires := displayDeadline(t, issued["display_text"].(string))
 	deadlineText := expires.In(time.FixedZone("北京时间", 8*60*60)).Format("2006-01-02 15:04:05") + "（北京时间）"
 	read := func() string {
 		w := httptest.NewRecorder()

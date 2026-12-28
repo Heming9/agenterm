@@ -114,7 +114,7 @@ func testRustCLIRealServer(t *testing.T, mode, policy string) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	call := func(name string, args map[string]any) map[string]any {
+	callTool := func(name string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 		if err != nil {
@@ -123,6 +123,11 @@ func testRustCLIRealServer(t *testing.T, mode, policy string) {
 		if result.IsError {
 			t.Fatalf("%s failed: %v", name, result.Content)
 		}
+		return result
+	}
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		result := callTool(name, args)
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			t.Fatal(err)
@@ -133,9 +138,15 @@ func testRustCLIRealServer(t *testing.T, mode, policy string) {
 		}
 		return data
 	}
-	created := call("create_client", map[string]any{"connection_mode": policy})
-	control := created["control_token"].(string)
-	_, invitation, ok := strings.Cut(created["display_text"].(string), "\n\nBrowser invitation link:\n")
+	created := callTool("create_client", map[string]any{"connection_mode": policy})
+	if created.StructuredContent != nil || len(created.Content) != 2 {
+		t.Fatal("expected two invitation text blocks")
+	}
+	_, control, ok := strings.Cut(created.Content[1].(*mcp.TextContent).Text, "\ncontrol_token: ")
+	if !ok || control == "" {
+		t.Fatal("missing control credential")
+	}
+	_, invitation, ok := strings.Cut(created.Content[0].(*mcp.TextContent).Text, "\n\nBrowser invitation link:\n")
 	line, _, _ := strings.Cut(invitation, "\n")
 	link := line[strings.LastIndexByte(line, ' ')+1:]
 	if !ok || !strings.Contains(link, "/c/") {

@@ -5,7 +5,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -179,9 +178,9 @@ func TestServerAutomaticallyStartsAndReusesRuntime(t *testing.T) {
 	} {
 		before := time.Now().Truncate(time.Second)
 		invite := h.call(t, "admin-test", "create_client", tc.args, false).(map[string]any)
-		expires, err := time.Parse(time.RFC3339, invite["expires_at"].(string))
-		if err != nil || expires.Before(before.Add(tc.lifetime)) || expires.After(time.Now().Add(tc.lifetime)) {
-			t.Fatalf("invitation expiry: %v, want lifetime %v (%v)", expires, tc.lifetime, err)
+		expires := displayDeadline(t, invite["display_text"].(string))
+		if expires.Before(before.Add(tc.lifetime)) || expires.After(time.Now().Add(tc.lifetime)) {
+			t.Fatalf("invitation expiry: %v, want lifetime %v", expires, tc.lifetime)
 		}
 		if !strings.Contains(invite["display_text"].(string), fmt.Sprintf("Invitation validity: %d seconds", tc.lifetime/time.Second)) {
 			t.Fatalf("invitation display should show a lifetime of %v", tc.lifetime)
@@ -362,15 +361,8 @@ func TestManagedRuntimeStdioStartupAndEOF(t *testing.T) {
 	if err != nil || created.IsError {
 		t.Fatalf("create: %v %v", created, err)
 	}
-	var credential createClientResult
-	data, err := json.Marshal(created.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &credential); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(credential.DisplayText, "Invitation validity: 3600 seconds") {
+	display, control := readInvitation(t, created)
+	if !strings.Contains(display, "Invitation validity: 3600 seconds") {
 		t.Fatal("stdio invitation did not use the configured lifetime")
 	}
 	_ = session.Close()
@@ -383,7 +375,7 @@ func TestManagedRuntimeStdioStartupAndEOF(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("stdio EOF did not exit server")
 	}
-	token := deviceTokenFromControl(credential.ControlToken)
+	token := deviceTokenFromControl(control)
 	h := &multiHarness{}
 	device, response, err := h.dial(token, "after-stdio-eof")
 	if err != nil {

@@ -3,8 +3,14 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const testMCPVersion = "2026-07-28"
@@ -48,14 +54,65 @@ func setMCPHeaders(r *http.Request) {
 	r.ContentLength = int64(len(body))
 }
 
-func decodeToolResult(text string, isError bool, structured json.RawMessage) (any, error) {
-	var value any
-	if !isError && len(structured) > 0 {
-		err := json.Unmarshal(structured, &value)
-		return value, err
+func invitationBlocks(result *mcp.CallToolResult) (string, string, error) {
+	if result.IsError || result.StructuredContent != nil || len(result.Content) != 2 {
+		return "", "", fmt.Errorf("create_client must return two text blocks without structured content")
 	}
+	invitation, firstOK := result.Content[0].(*mcp.TextContent)
+	private, secondOK := result.Content[1].(*mcp.TextContent)
+	if !firstOK || !secondOK || invitation.Text == "" {
+		return "", "", fmt.Errorf("missing invitation or control text")
+	}
+	a := private.Annotations
+	if a == nil || len(a.Audience) != 1 || a.Audience[0] != "assistant" || a.Priority != 1 {
+		return "", "", fmt.Errorf("control block must target only the assistant with priority 1")
+	}
+	_, control, ok := strings.Cut(private.Text, "\ncontrol_token: ")
+	_, key, valid := strings.Cut(control, ":")
+	if !ok || !valid || key == "" || strings.ContainsAny(control, " \t\r\n") || strings.Contains(invitation.Text, key) {
+		return "", "", fmt.Errorf("invalid control credential or key exposed in invitation")
+	}
+	return invitation.Text, control, nil
+}
+
+func readInvitation(t *testing.T, result *mcp.CallToolResult) (string, string) {
+	t.Helper()
+	display, control, err := invitationBlocks(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return display, control
+}
+
+func displayDeadline(t *testing.T, display string) time.Time {
+	t.Helper()
+	_, suffix, _ := strings.Cut(display, "(expires at ")
+	timestamp, _, _ := strings.Cut(suffix, " UTC).")
+	deadline, err := time.Parse(time.DateTime, timestamp)
+	if err != nil {
+		t.Fatalf("invalid invitation deadline: %v", err)
+	}
+	return deadline
+}
+
+func decodeToolResult(name string, result *mcp.CallToolResult) (any, error) {
+	if name == "create_client" && !result.IsError {
+		display, control, err := invitationBlocks(result)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"display_text": display, "control_token": control}, nil
+	}
+	if len(result.Content) != 1 {
+		return nil, fmt.Errorf("missing tool result")
+	}
+	if !result.IsError && result.StructuredContent != nil {
+		return result.StructuredContent, nil
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	var value any
 	err := json.Unmarshal([]byte(text), &value)
-	if err != nil && isError {
+	if err != nil && result.IsError {
 		return map[string]any{"error": text}, nil
 	}
 	return value, err

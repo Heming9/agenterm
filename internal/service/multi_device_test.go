@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type multiHarness struct {
@@ -70,13 +71,7 @@ func (h *multiHarness) request(auth, name string, args map[string]any, timeout .
 			Code    int
 			Message string
 		} `json:"error"`
-		Result struct {
-			StructuredContent json.RawMessage `json:"structuredContent"`
-			Content           []struct {
-				Text string `json:"text"`
-			} `json:"content"`
-			IsError bool `json:"isError"`
-		} `json:"result"`
+		Result mcp.CallToolResult `json:"result"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, false, err
@@ -84,10 +79,7 @@ func (h *multiHarness) request(auth, name string, args map[string]any, timeout .
 	if payload.Error.Code != 0 {
 		return map[string]any{"error": payload.Error.Message}, true, nil
 	}
-	if len(payload.Result.Content) != 1 {
-		return nil, false, fmt.Errorf("missing tool result")
-	}
-	result, err := decodeToolResult(payload.Result.Content[0].Text, payload.Result.IsError, payload.Result.StructuredContent)
+	result, err := decodeToolResult(name, &payload.Result)
 	if name == "create_client" && err == nil && !payload.Result.IsError {
 		control := result.(map[string]any)["control_token"].(string)
 		h.controls.Store(deviceTokenFromControl(control), control)

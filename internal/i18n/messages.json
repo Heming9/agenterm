@@ -680,8 +680,8 @@
     "zh-CN": "仅 action=input 时必填，其他 action 不得填写。文本按原样发送，不自动添加换行符；提交 shell 命令或提示回答时请包含换行符。"
   },
   "mcp.create.a.client.connection.token.and.a.one": {
-    "en": "Create an Agenterm remote connection token and invitation. For each optional parameter, use its default unless the user explicitly requests a different value. Do not infer non-default settings from the task or choose them independently. If the user specifies no settings, call with an empty object. Present the entire display_text, translating only its natural-language prose into the user's language. Do not paraphrase, summarize, add, omit, or reorder any content. Preserve all sections and code blocks. Copy commands, URLs, device tokens, and short codes verbatim. Show each original URL as visible text; do not replace it with a Markdown link label. Show the expiry deadline (expires_at) in the user's time zone if known, or UTC otherwise, and label the zone. Keep control_token private and reuse it across turns, including after a wait times out. After presenting the invitation, wait for the device with list_client.",
-    "zh-CN": "创建 Agenterm 远程连接令牌和邀请。每个可选参数都使用默认值，除非用户明确要求其他值。不要根据任务自行推断或选择非默认设置。用户未指定任何设置时，使用空对象调用。完整展示 display_text，只将其中的自然语言翻译成用户使用的语言。不得改写、摘要、增删或重排内容。保留所有段落和代码块，逐字复制命令、URL、设备令牌和短码。每个原始 URL 都必须作为可见文本显示，不得替换为 Markdown 链接标题。已知用户时区时，按该时区显示过期时间（expires_at），否则用 UTC，并标注时区。私密保管 control_token 并跨轮复用，等待超时后也要保留。展示邀请后调用 list_client 等待设备。"
+    "en": "Create an Agenterm remote connection token and invitation. For each optional parameter, use its default unless the user explicitly requests a different value. Do not infer non-default settings from the task or choose them independently. If the user specifies no settings, call with an empty object. Show only the first text block (the full invitation), translating only its natural-language prose into the user's language. Do not paraphrase, summarize, add, omit, or reorder any content. Preserve all sections and code blocks. Copy commands, URLs, device tokens, and short codes verbatim. Show each original URL as visible text; do not replace it with a Markdown link label. Show the invitation expiry deadline in the user's time zone if known, or UTC otherwise, and label the zone. Never display the second text block. Keep its control_token private and reuse it across turns, including after a wait times out. After presenting the invitation, wait for the device with list_client.",
+    "zh-CN": "创建 Agenterm 远程连接令牌和邀请。每个可选参数都使用默认值，除非用户明确要求其他值。不要根据任务自行推断或选择非默认设置。用户未指定任何设置时，使用空对象调用。仅向用户展示第一段文本中的完整邀请，只将其中的自然语言翻译成用户使用的语言。不得改写、摘要、增删或重排内容。保留所有段落和代码块，逐字复制命令、URL、设备令牌和短码。每个原始 URL 都必须作为可见文本显示，不得替换为 Markdown 链接标题。已知用户时区时，按该时区显示邀请过期时间，否则用 UTC，并标注时区。切勿展示第二段文本。私密保管其中的 control_token 并跨轮复用，等待超时后也要保留。展示邀请后调用 list_client 等待设备。"
   },
   "mcp.invitation.timeout.seconds": {
     "en": "Time from invitation creation to the deadline for starting a new connection, in seconds. Positive integer. Default %d seconds. Online devices stay connected. A running client can reconnect for 10 minutes after a disconnect, even after invitation expiry.",
@@ -899,21 +899,13 @@
     "en": "Optional execution or connection error. A disconnect does not prove the remote process completed successfully.",
     "zh-CN": "可选的执行或连接错误；断线不能证明远程进程成功完成。"
   },
-  "mcp.result.control_token": {
-    "en": "Private scoped control credential in token:key format; never share with the target device.",
-    "zh-CN": "私密控制凭证，格式为 token:密钥；不得分享给目标设备。"
+  "mcp.private.control.token": {
+    "en": "For the assistant only. Keep this credential for subsequent calls, including after a wait times out. Never display or share it.",
+    "zh-CN": "仅供 Agent 使用。请保留此凭据供后续调用，等待超时后也要保留。切勿展示或分享。"
   },
   "mcp.result.multi_device": {
     "en": "True permits multiple simultaneous devices and reuses the invitation until expiry. False allows one device and a single-use invitation.",
     "zh-CN": "true 允许多台设备同时连接，邀请在过期前可复用；false 仅允许一台设备和单次使用邀请。"
-  },
-  "mcp.result.expires_at": {
-    "en": "Invitation expiry deadline as a UTC RFC 3339 timestamp.",
-    "zh-CN": "邀请过期截止时间，使用 UTC RFC 3339 时间戳。"
-  },
-  "mcp.result.display_text": {
-    "en": "English connection instructions with Markdown code blocks, also returned as text content.",
-    "zh-CN": "英文连接说明，包含 Markdown 代码块，也作为工具的文本内容返回。"
   },
   "mcp.session.list": {
     "en": "Find retained sessions on online devices. Use status=idle to find reusable terminals or status=live to inspect occupied terminal slots.",

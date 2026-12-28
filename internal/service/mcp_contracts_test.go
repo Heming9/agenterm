@@ -43,6 +43,15 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 	}
 	schemas := make(map[string]*jsonschema.Resolved)
 	for _, tool := range listed.Tools {
+		if tool.Annotations == nil {
+			t.Fatalf("%s missing behavior annotations", tool.Name)
+		}
+		if tool.Name == "create_client" {
+			if tool.OutputSchema != nil {
+				t.Fatal("create_client must not declare an output schema")
+			}
+			continue
+		}
 		data, err := json.Marshal(tool.OutputSchema)
 		if err != nil {
 			t.Fatal(err)
@@ -118,9 +127,6 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 		if strings.Contains(string(data), `"next_action"`) {
 			t.Fatalf("%s still publishes next_action", tool.Name)
 		}
-		if tool.Annotations == nil {
-			t.Fatalf("%s missing behavior annotations", tool.Name)
-		}
 		if tool.Name == "session_list" && (!tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint) {
 			t.Fatal("session_list must be read-only and idempotent")
 		}
@@ -142,6 +148,14 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 		if err != nil || result.IsError {
 			t.Fatalf("%s: %v %v", name, result, err)
 		}
+		if name == "create_client" {
+			display, control := readInvitation(t, result)
+			if !strings.HasPrefix(display, "Windows one-click connection command:\n") {
+				t.Fatal("create_client must return the invitation first")
+			}
+			seen[name] = true
+			return map[string]any{"control_token": control}
+		}
 		data, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			t.Fatal(err)
@@ -154,11 +168,7 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 			t.Fatalf("%s must return one text block", name)
 		}
 		content := result.Content[0].(*mcp.TextContent).Text
-		if name == "create_client" {
-			if content != structured["display_text"] || !strings.HasPrefix(content, "Windows one-click connection command:\n") {
-				t.Fatalf("create_client must return display_text as text: %s", content)
-			}
-		} else if json.Unmarshal([]byte(content), &text) != nil || !reflect.DeepEqual(structured, text) {
+		if json.Unmarshal([]byte(content), &text) != nil || !reflect.DeepEqual(structured, text) {
 			t.Fatalf("%s text and structured results differ", name)
 		}
 		if err := schemas[name].Validate(structured); err != nil {
@@ -178,9 +188,6 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 	created := call("create_client", map[string]any{})
 	control := created["control_token"].(string)
 	token := deviceTokenFromControl(control)
-	if len(created) != 3 || control == "" || created["display_text"] == "" || created["expires_at"] == "" {
-		t.Fatal("create_client must return only control_token, display_text, and expires_at")
-	}
 	for _, invalid := range []map[string]any{{"client_token": control}, {"device_token": token}, {"control_token": token}} {
 		result, err := admin.CallTool(ctx, &mcp.CallToolParams{Name: "list_client", Arguments: invalid})
 		if err == nil && !result.IsError {

@@ -37,12 +37,6 @@ type sessionStopResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
-type createClientResult struct {
-	ControlToken string `json:"control_token"`
-	DisplayText  string `json:"display_text"`
-	ExpiresAt    string `json:"expires_at"`
-}
-
 func resultSchema[T any]() *jsonschema.Schema {
 	schema, err := jsonschema.For[T](nil)
 	if err != nil {
@@ -90,10 +84,8 @@ func sessionActionResultSchema() *jsonschema.Schema {
 }
 
 func toolDefinition(name, description string, input *jsonschema.Schema) *mcp.Tool {
-	var output *jsonschema.Schema
+	var output any
 	switch name {
-	case "create_client":
-		output = resultSchema[createClientResult]()
 	case "list_client":
 		output = resultSchema[clientsResult]()
 	case "close_client":
