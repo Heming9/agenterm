@@ -175,7 +175,10 @@ func addTargetTool[In interface{ targetToken() string }, Out any](s *frontend, m
 		}
 		for field, property := range setup.Properties {
 			key := "mcp.execution." + field
-			if field == "session_id" {
+			switch field {
+			case "shell":
+				property.Enum = []any{terminal.ShellCMD, terminal.ShellPowerShell}
+			case "session_id":
 				key = "mcp.execution.setup.session.id"
 				property.MinLength, property.MaxLength = new(1), new(64)
 			}

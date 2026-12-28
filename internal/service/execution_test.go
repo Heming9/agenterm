@@ -245,7 +245,7 @@ func TestMCPExecutionValidationAndSchemas(t *testing.T) {
 		if _, exists := schema.Properties["timeout_ms"]; exists {
 			t.Fatal("retired timeout_ms still published")
 		}
-		for _, field := range []string{"cwd", "env"} {
+		for _, field := range []string{"cwd", "env", "shell"} {
 			if _, exists := schema.Properties[field]; exists {
 				t.Fatalf("%s still top level", field)
 			}
@@ -264,10 +264,13 @@ func TestMCPExecutionValidationAndSchemas(t *testing.T) {
 		if setup == nil {
 			t.Fatal("missing setup definition")
 		}
-		for _, field := range []string{"cwd", "env", "session_id"} {
+		for _, field := range []string{"cwd", "env", "session_id", "shell"} {
 			if property := setup.Properties[field]; property == nil || property.Description == "" || strings.HasPrefix(property.Description, "mcp.") {
 				t.Fatalf("missing setup.%s schema/description: %s", field, data)
 			}
+		}
+		if !reflect.DeepEqual(setup.Properties["shell"].Enum, []any{"cmd", "powershell"}) || setup.Properties["shell"].Default != nil {
+			t.Fatalf("unexpected setup.shell contract: %s", data)
 		}
 		if schema.Properties["wait_ms"].Default != 10000 {
 			t.Fatal(string(data))
@@ -292,6 +295,11 @@ func TestMCPExecutionValidationAndSchemas(t *testing.T) {
 		{"command": "echo never", "session_id": strings.Repeat("x", 65)},
 		{"command": "echo never", "cwd": "/tmp"},
 		{"command": "echo never", "env": map[string]string{"X": "valid"}},
+		{"command": "echo never", "shell": "cmd"},
+		{"command": "echo never", "setup": map[string]any{"shell": ""}},
+		{"command": "echo never", "setup": map[string]any{"shell": "cmd.exe"}},
+		{"command": "echo never", "setup": map[string]any{"shell": "sh"}},
+		{"command": "echo never", "session_id": "existing", "setup": map[string]any{"shell": "powershell"}},
 		{"command": "echo never", "setup": map[string]any{"cwd": 1}},
 		{"command": "echo never", "setup": map[string]any{"cwd": "bad\x00dir"}},
 		{"command": "echo never", "setup": map[string]any{"env": map[string]any{"X": 1}}},

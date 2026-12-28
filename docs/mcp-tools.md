@@ -59,9 +59,21 @@ Pass a nonempty list of unique `client_ids` to close only those devices and keep
 
 For multi-device tokens, pass `client_id` to `execute_command`, `session_read` and `session_control`. Session IDs are local to each device.
 
-- Use `setup` to create a terminal with optional `cwd`, `env` and `session_id`. An explicit `setup.session_id` must be unused and creates a persistent terminal.
+- Use `setup` to create a terminal with optional `shell`, `cwd`, `env` and `session_id`. An explicit `setup.session_id` must be unused and creates a persistent terminal.
 - Use a top-level `session_id` to reuse a live terminal and preserve shell state. It cannot be combined with `setup`. Busy terminals return `session_busy`.
 - Without an explicit ID, execution uses an anonymous terminal. It closes if the command finishes within the wait and stays open if the wait expires first. `wait_ms` defaults to `10000` and accepts `0–20000` ms from client admission. Use `0` to retain an anonymous terminal immediately. An accepted command can continue after the caller stops waiting.
+
+Check `list_client` for `client_info.default_shell` and `client_info.supported_shells`. Omit `setup.shell` when the choices are empty. Windows defaults to PowerShell and also offers `cmd`. Use the `shell` reported by `session_list` when reusing a session. In these two successive `execute_command` calls, the second prints `hello`.
+
+```json
+{"setup":{"shell":"cmd","session_id":"batch"},"command":"set DEMO=hello"}
+```
+
+```json
+{"session_id":"batch","command":"echo %DEMO%"}
+```
+
+CMD runs each submission as a UTF-8 batch script. Use `%%i` in a `for` loop. Use `exit /b 7` to return 7 from the script or `exit 7` to close the interpreter. Leave `PROMPT`, `ERRORLEVEL`, `AGENTERM_CMD_*` and the code page unchanged. Programs that emit legacy encodings may produce garbled text.
 
 Each client process allows up to 10 live terminals. Named and retained terminals have no idle expiry. Reuse an appropriate idle terminal or explicitly stop one when the task is done. Closed history consumes no live slots.
 

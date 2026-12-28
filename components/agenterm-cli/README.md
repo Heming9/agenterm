@@ -40,7 +40,7 @@ agenterm-cli://authorize?url=https%3A%2F%2Fexample.com%2Fagenterm%2Fc%2FABC123
 The CLI displays the destination server and waits for approval before redeeming
 the code or connecting. Legacy `connect` links still open in the updated CLI, but
 their mode is ignored. Older clients reject the new browser link. The installer
-requires CLI 0.20.17 or newer before passing connection credentials. After
+requires CLI 0.21.0 or newer before passing connection credentials. After
 upgrading, authorize a persistent connection from the new CLI to refresh the registered handler.
 The former GUI's `agenterm:` scheme is not claimed by this terminal client.
 
@@ -104,8 +104,9 @@ natural terminal scrollback and command completion footers.
 - Ten live shells, 1 MiB of retained UTF-8 output per shell, ten closed records
   retained for up to thirty minutes. Canceling an API waiter does not kill the
   accepted command. Concurrent network requests are bounded.
-- Unix PTYs; Windows PowerShell/pipes and a kill-on-close Job Object for process
-  ownership. Protocol methods and terminal state are shared across platforms.
+- Unix PTYs and Windows pipes with a kill-on-close Job Object. Windows defaults
+  to PowerShell. Set `setup.shell` to `cmd` to run UTF-8 batch scripts in a
+  persistent Command Prompt. See [terminal sessions](../../docs/mcp-tools.md#terminal-sessions).
 - P2P file transfers through the server's `p2p_transfer_start` tool. The client
   runs the verified native helper in the foreground and stops it when the
   WebSocket connection ends.

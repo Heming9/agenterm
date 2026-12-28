@@ -2,6 +2,7 @@ package service
 
 import (
 	"agenterm/internal/protocol"
+	terminal "agenterm/internal/terminalapi"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -89,7 +90,8 @@ type clientEnvironment struct {
 	Hostname        string   `json:"hostname"`
 	Platform        string   `json:"platform"`
 	Arch            string   `json:"arch"`
-	Shell           string   `json:"shell"`
+	DefaultShell    string   `json:"default_shell"`
+	SupportedShells []string `json:"supported_shells"`
 	DefaultCwd      string   `json:"default_cwd"`
 	ClientVersion   string   `json:"client_version"`
 	SessionControls []string `json:"session_controls"`
@@ -97,24 +99,38 @@ type clientEnvironment struct {
 	P2P             bool     `json:"p2p"`
 }
 
-func sessionControlsHeader(r *http.Request) []string {
-	controls := make([]string, 0, 2)
-	for _, value := range strings.Split(r.Header.Get(protocol.SessionControlsHeader), ",") {
-		value = strings.TrimSpace(value)
-		if value == "interrupt" || value == "eof" {
-			if !slices.Contains(controls, value) {
-				controls = append(controls, value)
-			}
+func defaultShellHeader(r *http.Request) string {
+	value := r.Header.Get(protocol.DefaultShellHeader)
+	switch value {
+	case terminal.ShellCMD, terminal.ShellPowerShell, "sh", "bash", "zsh":
+		return value
+	}
+	return ""
+}
+
+func supportedShellsHeader(r *http.Request) []string {
+	if r.Header.Get(protocol.PlatformHeader) != "windows" {
+		return []string{}
+	}
+	return capabilityHeader(r, protocol.SupportedShellsHeader, terminal.ShellCMD, terminal.ShellPowerShell)
+}
+
+func capabilityHeader(r *http.Request, header string, allowed ...string) []string {
+	values := make([]string, 0, len(allowed))
+	for item := range strings.SplitSeq(r.Header.Get(header), ",") {
+		value := strings.TrimSpace(item)
+		if slices.Contains(allowed, value) && !slices.Contains(values, value) {
+			values = append(values, value)
 		}
 	}
-	return controls
+	return values
 }
 
 // Hostnames and paths are base64 encoded to support non-ASCII text.
 // Metadata is display-only and never used to authenticate or route commands.
 func metadataHeader(r *http.Request, name string) string {
 	value := r.Header.Get(name)
-	if name == protocol.HostnameHeader || name == protocol.ShellHeader || name == protocol.DefaultCwdHeader {
+	if name == protocol.HostnameHeader || name == protocol.DefaultCwdHeader {
 		decoded, err := base64.RawURLEncoding.DecodeString(value)
 		if err != nil {
 			return ""
@@ -122,7 +138,7 @@ func metadataHeader(r *http.Request, name string) string {
 		value = string(decoded)
 	}
 	limit := 255
-	if name == protocol.ShellHeader || name == protocol.DefaultCwdHeader {
+	if name == protocol.DefaultCwdHeader {
 		limit = 4096
 	}
 	if len(value) > limit || !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {

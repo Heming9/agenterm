@@ -117,7 +117,7 @@ func (a *fixtureAPI) List(context.Context) (terminal.ListResult, error) {
 	defer a.mu.Unlock()
 	out := terminal.ListResult{Sessions: []terminal.SessionInfo{}}
 	for id, r := range a.sessions {
-		out.Sessions = append(out.Sessions, terminal.SessionInfo{SessionID: id, Command: a.commands[id], CommandID: r.CommandID, Status: r.Status, ExitCode: r.ExitCode})
+		out.Sessions = append(out.Sessions, terminal.SessionInfo{Shell: "sh", SessionID: id, Command: a.commands[id], CommandID: r.CommandID, Status: r.Status, ExitCode: r.ExitCode})
 	}
 	return out, nil
 }

@@ -106,7 +106,7 @@ func (h *multiHarness) dial(token, hostname string) (*testDeviceConn, *http.Resp
 	decoded, _ := protocol.Decode(token)
 	ws, resp, err := websocket.DefaultDialer.Dial(decoded.ConnectionURL(), http.Header{
 		"Authorization": {"Bearer " + decoded.Secret}, version.Header: {version.Protocol},
-		protocol.HostnameHeader: {base64.RawURLEncoding.EncodeToString([]byte(hostname))}, protocol.PlatformHeader: {"linux"},
+		protocol.HostnameHeader: {base64.RawURLEncoding.EncodeToString([]byte(hostname))}, protocol.PlatformHeader: {"linux"}, protocol.DefaultShellHeader: {"sh"},
 		protocol.SessionControlsHeader: {"interrupt,eof"}, protocol.ClientAPIHeader: {terminal.APIVersion},
 	})
 	if err != nil {

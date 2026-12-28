@@ -1,6 +1,8 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -30,5 +32,51 @@ func TestSessionEOFKeepsWindowsOutputReadable(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestSessionWindowsShellSelection(t *testing.T) {
+	h := newMultiHarness(t, 0)
+	token := h.create(t, false)
+	connectExecutionClient(t, h, token)
+	session := connectMCPClient(t, h, token)
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "中文 folder")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, id := range []string{"batch", "ps"} {
+			h.call(t, token, "session_control", map[string]any{"action": "stop", "session_id": id}, false)
+		}
+	})
+	first, failed := callExecution(t, session, map[string]any{
+		"setup":   map[string]any{"shell": "cmd", "session_id": "batch", "cwd": parent, "env": map[string]string{"AGENTERM_TEST_DIR": "中文 folder"}},
+		"command": "cd /d \"%AGENTERM_TEST_DIR%\"\nset \"AGENTERM_TEST_SHELL=你好\"\nexit /b 7",
+	})
+	if !failed || first.Status != "idle" || first.ExitCode == nil || *first.ExitCode != 7 {
+		t.Fatalf("batch exit status: %+v", first)
+	}
+	ps, failed := callExecution(t, session, map[string]any{
+		"setup":   map[string]any{"shell": "powershell", "session_id": "ps"},
+		"command": "$env:AGENTERM_TEST_SHELL='separate'; Write-Output $env:AGENTERM_TEST_SHELL",
+	})
+	if failed || ps.Status != "idle" || strings.TrimSpace(ps.Output) != "separate" {
+		t.Fatalf("PowerShell session: %+v", ps)
+	}
+	reused, failed := callExecution(t, session, map[string]any{
+		"session_id": "batch", "command": "echo %AGENTERM_TEST_SHELL%\ncd\nexit /b 0",
+	})
+	if failed || reused.Status != "idle" || !strings.Contains(reused.Output, "你好") || !executionOutputHasDirectory(reused.Output, dir) {
+		t.Fatalf("CMD lost its environment or working directory: %+v", reused)
+	}
+	items := h.call(t, token, "session_list", nil, false).(map[string]any)["sessions"].([]any)
+	shells := map[string]string{}
+	for _, item := range items {
+		entry := item.(map[string]any)
+		shells[entry["session_id"].(string)] = entry["shell"].(string)
+	}
+	if shells["batch"] != "cmd" || shells["ps"] != "powershell" {
+		t.Fatalf("unexpected session shells: %v", shells)
 	}
 }

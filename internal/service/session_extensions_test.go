@@ -14,12 +14,15 @@ import (
 )
 
 func TestClientAPICapability(t *testing.T) {
-	for _, v := range []string{"", "unsupported", terminal.APIVersion} {
-		t.Run(v, func(t *testing.T) {
+	for _, tc := range []struct {
+		version   string
+		supported bool
+	}{{"", false}, {"1", false}, {"unsupported", false}, {terminal.APIVersion, true}} {
+		t.Run(tc.version, func(t *testing.T) {
 			h := newMultiHarness(t, 0)
 			token := h.create(t, false)
 			decoded, _ := protocol.Decode(token)
-			ws, _, err := websocket.DefaultDialer.Dial(decoded.ConnectionURL(), http.Header{"Authorization": {"Bearer " + decoded.Secret}, version.Header: {version.Protocol}, protocol.ClientAPIHeader: {v}})
+			ws, _, err := websocket.DefaultDialer.Dial(decoded.ConnectionURL(), http.Header{"Authorization": {"Bearer " + decoded.Secret}, version.Header: {version.Protocol}, protocol.ClientAPIHeader: {tc.version}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -29,10 +32,10 @@ func TestClientAPICapability(t *testing.T) {
 			if _, err := h.s.waitForClients(ctx, decoded.Secret, time.Second); err != nil {
 				t.Fatal(err)
 			}
-			if v == terminal.APIVersion {
+			if tc.supported {
 				go serveTestDevice(wrapTestDevice(ws), "supported", nil, nil)
 			}
-			h.call(t, token, "execute_command", map[string]any{"command": "probe"}, v != terminal.APIVersion)
+			h.call(t, token, "execute_command", map[string]any{"command": "probe"}, !tc.supported)
 		})
 	}
 }
@@ -77,7 +80,7 @@ func TestSessionListQueriesClientAuthority(t *testing.T) {
 	delete(apiA.sessions, "same")
 	apiA.mu.Unlock()
 	got := list()
-	if len(got) != 1 || got[0].(map[string]any)["client_id"] != b {
+	if len(got) != 1 || got[0].(map[string]any)["client_id"] != b || got[0].(map[string]any)["shell"] != "sh" {
 		t.Fatalf("server kept stale client state: %v", got)
 	}
 	wsB.Close()

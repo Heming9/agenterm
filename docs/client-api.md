@@ -10,4 +10,12 @@ A session ID identifies a terminal on one device. When multiple devices are conn
 
 After a temporary network failure, reconnecting the same client process exposes the same sessions and cached results without replaying commands. Explicit client shutdown or permanent rejection closes its terminals. While the client is connected, up to ten closed session records remain readable for up to 30 minutes.
 
+## Shell selection in terminal API 2
+
+Starting with the 0.21 connection protocol, update the CLI and Server together. The private frontend and runtime use control API 16. A new CLI advertises its default interpreter name in `X-Agenterm-Default-Shell` and explicit creation choices in the comma-separated `X-Agenterm-Supported-Shells` header. These replace the old encoded shell path. The corresponding device fields are `default_shell` and `supported_shells`.
+
+Only creation accepts `setup.shell`. A Windows device offers `cmd` and `powershell`. Omitting the field selects the device default on all platforms. An unsupported choice fails with `capability_unsupported`. A session keeps its interpreter for its lifetime and reports the name in `list.sessions[].shell`, including after reconnection.
+
+## Command identifiers
+
 New command IDs use eight case-sensitive alphanumeric characters. Older command IDs remain accepted.

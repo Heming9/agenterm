@@ -125,6 +125,7 @@ func TestMCPReasonCodesAcrossToolsAndTerminalRPC(t *testing.T) {
 			`{"status":"closed","command_id":"command","output":"","next_cursor":0,"has_more":false,"exit_code":7}`,
 		)})
 	}()
+	call("execute_command", protocol.CapabilityUnsupported, map[string]any{"command": "echo never", "setup": map[string]any{"shell": "cmd"}}, false)
 	call("session_read", protocol.SessionNotFound, map[string]any{"session_id": "absent"}, false)
 	call("execute_command", protocol.RequestQueueFull, map[string]any{"command": "example"}, false)
 	call("session_read", protocol.ClientOperationFailed, map[string]any{"session_id": "legacy"}, false)

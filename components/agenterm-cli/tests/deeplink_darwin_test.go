@@ -4,6 +4,7 @@ package interop
 
 import (
 	"agenterm/internal/protocol"
+	"agenterm/internal/terminalapi"
 	"agenterm/internal/version"
 	"context"
 	"crypto/sha256"
@@ -78,7 +79,7 @@ func TestRustNativeMacProtocolLaunch(t *testing.T) {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
-		headers := http.Header{version.Header: {version.Protocol}, protocol.ClientAPIHeader: {"1"}}
+		headers := http.Header{version.Header: {version.Protocol}, protocol.ClientAPIHeader: {terminalapi.APIVersion}}
 		peer, e := (&websocket.Upgrader{}).Upgrade(w, r, headers)
 		if e == nil {
 			peers <- peer

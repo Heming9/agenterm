@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::storage::shell_path;
 use crate::ui::{Event, Reporter, reporter_timestamp};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -371,36 +373,6 @@ struct Process {
     job: Option<crate::terminal::Job>,
 }
 
-#[cfg(windows)]
-fn powershell_path(path: &Path) -> PathBuf {
-    use std::{
-        ffi::OsString,
-        path::{Component, Prefix},
-    };
-
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return path.to_owned();
-    };
-    // canonicalize() returns verbatim paths on Windows. PowerShell 5.1's
-    // filesystem provider rejects those in Join-Path and other path cmdlets.
-    // Convert only filesystem prefixes, preserving non-Unicode path names.
-    let root = match prefix.kind() {
-        Prefix::VerbatimDisk(drive) => OsString::from(format!("{}:", char::from(drive))),
-        Prefix::VerbatimUNC(server, share) => {
-            let mut root = OsString::from(r"\\");
-            root.push(server);
-            root.push(r"\");
-            root.push(share);
-            root
-        }
-        _ => return path.to_owned(),
-    };
-    let mut ordinary = PathBuf::from(root);
-    ordinary.extend(components);
-    ordinary
-}
-
 impl Process {
     fn spawn(
         script: &str,
@@ -456,7 +428,7 @@ impl Process {
                 "XDG_CACHE_HOME"
             };
             #[cfg(windows)]
-            let shell_directory = powershell_path(directory);
+            let shell_directory = shell_path(directory);
             #[cfg(windows)]
             let directory = shell_directory.as_path();
             command
@@ -657,7 +629,7 @@ foreach ($name in @('Get-FileHash', 'Expand-Archive', 'Get-ExecutionPolicy')) {
             (r"\\?\Volume{test}\cache", r"\\?\Volume{test}\cache"),
         ] {
             assert_eq!(
-                powershell_path(Path::new(input)).as_os_str(),
+                shell_path(Path::new(input)).as_os_str(),
                 Path::new(expected).as_os_str()
             );
         }

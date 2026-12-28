@@ -17,9 +17,9 @@ import (
 
 // Version the private API independently of release versions. Additive changes
 // remain compatible; incompatible changes require a new API version.
-// Version 15 returns structured P2P failures in runtime results. Older
-// frontends must not interpret a failed bootstrap result as successful pairing.
-const controlVersion = "15"
+// Version 16 requires shell-aware execution. A v15 runtime would discard
+// setup.shell and run the command with the wrong interpreter.
+const controlVersion = "16"
 const controlVersionHeader = "X-Agenterm-Control-Version"
 
 type control interface {

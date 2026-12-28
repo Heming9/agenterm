@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const Current = "0.20.30"
+const Current = "0.21.0"
 const Header = "X-Agenterm-Version"
 const ReleaseHeader = "X-Agenterm-Release-Version"
 

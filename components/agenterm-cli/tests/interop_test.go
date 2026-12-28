@@ -4,6 +4,7 @@ package interop
 // implementation. No production service, credentials, or trust-store writes.
 import (
 	"agenterm/internal/protocol"
+	"agenterm/internal/terminalapi"
 	"agenterm/internal/version"
 	"bytes"
 	"encoding/base64"
@@ -67,7 +68,7 @@ func newFixture(t *testing.T, tls bool, mode string) *fixture {
 		json.NewEncoder(w).Encode(map[string]string{"token": token})
 	})
 	mux.HandleFunc("/prototype/client/abc123", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get(version.Header) != version.Protocol || r.Header.Get(protocol.ClientAPIHeader) != "1" {
+		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get(version.Header) != version.Protocol || r.Header.Get(protocol.ClientAPIHeader) != terminalapi.APIVersion {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
@@ -77,7 +78,7 @@ func newFixture(t *testing.T, tls bool, mode string) *fixture {
 		if r.Header.Get(protocol.ResumeCredentialHeader) == "resume-test" {
 			f.resumes.Add(1)
 		}
-		headers := http.Header{version.Header: {version.Protocol}, protocol.ClientAPIHeader: {"1"}, protocol.HeartbeatHeader: {"1"}, protocol.ResumeCredentialHeader: {"resume-test"}}
+		headers := http.Header{version.Header: {version.Protocol}, protocol.ClientAPIHeader: {terminalapi.APIVersion}, protocol.HeartbeatHeader: {"1"}, protocol.ResumeCredentialHeader: {"resume-test"}}
 		peer, err := (&websocket.Upgrader{}).Upgrade(w, r, headers)
 		if err != nil {
 			return

@@ -34,8 +34,9 @@ const HostnameHeader = "X-Agenterm-Hostname"
 const PlatformHeader = "X-Agenterm-Platform"
 const ArchHeader = "X-Agenterm-Arch"
 
-// ShellHeader carries the base64url-encoded path of the command shell.
-const ShellHeader = "X-Agenterm-Shell"
+// Shell names are plain identifiers. Only names in the CSV list are selectable.
+const DefaultShellHeader = "X-Agenterm-Default-Shell"
+const SupportedShellsHeader = "X-Agenterm-Supported-Shells"
 
 // DefaultCwdHeader carries the base64url-encoded client working directory.
 const DefaultCwdHeader = "X-Agenterm-Default-Cwd"

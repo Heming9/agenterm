@@ -3,7 +3,12 @@ package terminalapi
 
 import "encoding/json"
 
-const APIVersion = "1"
+const APIVersion = "2"
+
+const (
+	ShellCMD        = "cmd"
+	ShellPowerShell = "powershell"
+)
 
 const (
 	DefaultWaitMS              = 10000
@@ -60,6 +65,7 @@ type ReadOutput struct {
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 type SessionInfo struct {
+	Shell     string `json:"shell"`
 	SessionID string `json:"session_id"`
 	Command   string `json:"command"`
 	CommandID string `json:"command_id"`
@@ -98,8 +104,9 @@ type ControlResult struct {
 // ExecOptions initialize a new terminal. Commands run until they exit or the
 // session is explicitly stopped; a tool's wait_ms never limits execution.
 type ExecOptions struct {
-	Cwd string            `json:"cwd,omitempty"`
-	Env map[string]string `json:"env,omitempty"`
+	Shell string            `json:"shell,omitempty"`
+	Cwd   string            `json:"cwd,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
 }
 
 // Setup always requests creation. An omitted ID follows the anonymous

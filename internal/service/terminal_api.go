@@ -6,6 +6,7 @@ import (
 	terminal "agenterm/internal/terminalapi"
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 )
@@ -85,6 +86,9 @@ func (s *runtimeState) executeCommand(ctx context.Context, in toolRequest[execut
 		return nil, err
 	}
 	a := in.Args
+	if setup := a.Setup; setup != nil && setup.Shell != "" && !slices.Contains(c.info.Environment.SupportedShells, setup.Shell) {
+		return nil, localizedError(protocol.CapabilityUnsupported, "client.shell.unsupported")
+	}
 	return callClientAPI[map[string]any](ctx, c, "execute", a.ExecuteRequest)
 }
 func (s *runtimeState) readSession(ctx context.Context, in toolRequest[readSessionArgs]) (map[string]any, error) {

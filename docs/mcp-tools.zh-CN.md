@@ -59,9 +59,21 @@ Agenterm 的工具失败会在错误说明和 `isError` 之外提供 `_meta["age
 
 多设备令牌调用 `execute_command`、`session_read` 或 `session_control` 时须传入 `client_id`。会话 ID 在所属设备内唯一。
 
-- 用 `setup` 新建终端，可选 `cwd`、`env` 和 `session_id`。显式指定的 `setup.session_id` 须尚未使用，会创建持久终端。
+- 用 `setup` 新建终端，可选 `shell`、`cwd`、`env` 和 `session_id`。显式指定的 `setup.session_id` 须尚未使用，会创建持久终端。
 - 用顶级 `session_id` 复用存活终端并保留 shell 状态，不能同时传入 `setup`。终端忙碌时返回 `session_busy`。
 - 省略会话 ID 时，执行使用匿名终端。命令先完成则关闭，等待先到期则保留。`wait_ms` 从客户端接纳命令起计时，默认 `10000` 毫秒，范围 `0–20000`。设为 `0` 会立即保留匿名终端。调用方停止等待后，已接纳的命令可以继续执行。
+
+从 `list_client` 的 `client_info.default_shell` 查看默认解释器。`supported_shells` 列出可显式选择的值，为空时省略 `setup.shell`。Windows 默认使用 PowerShell，也可在创建终端时选择 `cmd`。复用会话时，按 `session_list` 返回的 `shell` 编写命令。例如，依次调用两次 `execute_command`，第二次会输出 `hello`。
+
+```json
+{"setup":{"shell":"cmd","session_id":"batch"},"command":"set DEMO=hello"}
+```
+
+```json
+{"session_id":"batch","command":"echo %DEMO%"}
+```
+
+CMD 将每条命令作为 UTF-8 批处理脚本执行。`for` 变量写作 `%%i`。`exit /b 7` 结束当前脚本并返回 7，`exit 7` 关闭解释器。请保留 `PROMPT`、`ERRORLEVEL` 和 `AGENTERM_CMD_*`，避免改变代码页。使用旧代码页输出的程序可能出现乱码。
 
 每个客户端进程最多有 10 个存活终端。具名和保留的终端没有空闲到期时间，可复用合适的空闲终端，或在任务结束后主动关闭。已关闭的历史记录不占名额。
 

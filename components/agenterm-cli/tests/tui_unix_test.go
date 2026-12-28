@@ -4,6 +4,7 @@ package interop
 
 import (
 	"agenterm/internal/protocol"
+	"agenterm/internal/terminalapi"
 	"agenterm/internal/version"
 	"crypto/sha256"
 	"encoding/base64"
@@ -206,7 +207,7 @@ func newLiveTUI(t *testing.T, shortCode bool, linkMode string, controllingTermin
 		headers := http.Header{
 			version.Header:                  {version.Protocol},
 			version.ReleaseHeader:           {tuiServerRelease},
-			protocol.ClientAPIHeader:        {"1"},
+			protocol.ClientAPIHeader:        {terminalapi.APIVersion},
 			protocol.ResumeCredentialHeader: {"tui-resume"},
 		}
 		peer, err := (&websocket.Upgrader{}).Upgrade(w, r, headers)

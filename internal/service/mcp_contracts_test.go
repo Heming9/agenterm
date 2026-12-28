@@ -94,7 +94,7 @@ func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 			if entry.Ref != "" {
 				entry = schema.Defs[strings.TrimPrefix(entry.Ref, "#/$defs/")]
 			}
-			if len(entry.Properties) != 7 || len(entry.Required) != 5 {
+			if len(entry.Properties) != 8 || len(entry.Required) != 6 || entry.Properties["shell"] == nil {
 				t.Fatalf("session list is not compact: %s", data)
 			}
 			if !reflect.DeepEqual(entry.Properties["status"].Enum, []any{"running", "idle", "closed"}) {

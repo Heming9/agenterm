@@ -315,11 +315,14 @@ func (s *runtimeState) connect(w http.ResponseWriter, r *http.Request) {
 	c := &client{conn: conn, secret: secret, resume: resume, done: make(chan struct{}), pending: make(map[string]chan protocol.Message), info: clientInfo{
 		ID: id, ConnectedAt: time.Now().UTC(),
 		Environment: clientEnvironment{
-			Hostname: metadataHeader(r, protocol.HostnameHeader), Platform: metadataHeader(r, protocol.PlatformHeader),
-			Arch: metadataHeader(r, protocol.ArchHeader), Shell: metadataHeader(r, protocol.ShellHeader),
+			Hostname:        metadataHeader(r, protocol.HostnameHeader),
+			Platform:        metadataHeader(r, protocol.PlatformHeader),
+			Arch:            metadataHeader(r, protocol.ArchHeader),
+			DefaultShell:    defaultShellHeader(r),
+			SupportedShells: supportedShellsHeader(r),
 			DefaultCwd:      metadataHeader(r, protocol.DefaultCwdHeader),
 			ClientVersion:   clientReleaseVersion(r),
-			SessionControls: sessionControlsHeader(r),
+			SessionControls: capabilityHeader(r, protocol.SessionControlsHeader, "interrupt", "eof"),
 			TerminalAPI:     r.Header.Get(protocol.ClientAPIHeader) == terminal.APIVersion,
 			P2P:             r.Header.Get(protocol.P2PCapabilityHeader) == "1",
 		},

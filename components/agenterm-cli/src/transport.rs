@@ -534,10 +534,11 @@ fn once(
         headers.insert(k, v.parse().map_err(|_| "invalid connection header")?);
         Ok(())
     };
+    const TERMINAL_API: &str = "2";
     add("authorization", &format!("Bearer {}", t.secret))?;
     add("x-agenterm-version", WIRE_VERSION)?;
     add("x-agenterm-release-version", VERSION)?;
-    add("x-agenterm-client-api", "1")?;
+    add("x-agenterm-client-api", TERMINAL_API)?;
     add(
         "x-agenterm-platform",
         if cfg!(target_os = "macos") {
@@ -558,7 +559,12 @@ fn once(
         "x-agenterm-hostname",
         &B64.encode(crate::terminal::hostname()),
     )?;
-    add("x-agenterm-shell", &B64.encode(crate::terminal::shell()))?;
+    add(
+        "x-agenterm-default-shell",
+        &crate::terminal::default_shell(),
+    )?;
+    #[cfg(windows)]
+    add("x-agenterm-supported-shells", "cmd,powershell")?;
     add(
         "x-agenterm-default-cwd",
         &B64.encode(
@@ -627,7 +633,7 @@ fn once(
     });
     protocol::check_version(header("x-agenterm-version"))
         .map_err(|message| Failure::permanent(code::CLIENT_VERSION_INCOMPATIBLE, message))?;
-    if header("x-agenterm-client-api") != "1" {
+    if header("x-agenterm-client-api") != TERMINAL_API {
         return Err(Failure::permanent(
             code::CLIENT_VERSION_INCOMPATIBLE,
             "server requires a different client API",
