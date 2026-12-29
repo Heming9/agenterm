@@ -96,7 +96,21 @@ func main() {
 		}
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "APPDATA="+cache, "TEMP="+tmp, "TMP="+tmp, "AGENTERM_LANG=en", "NO_PROXY=127.0.0.1")
-		cmd.Env = append(cmd.Env, env...)
+		for _, override := range env {
+			key, value, _ := strings.Cut(override, "=")
+			filtered := cmd.Env[:0]
+			for _, entry := range cmd.Env {
+				name, _, _ := strings.Cut(entry, "=")
+				if !strings.EqualFold(name, key) {
+					filtered = append(filtered, entry)
+				}
+			}
+			cmd.Env = filtered
+			// Match SET "NAME=": an empty override removes the variable.
+			if value != "" {
+				cmd.Env = append(cmd.Env, override)
+			}
+		}
 		if command == launcher {
 			// Keep the console input open until the client exits. Conhost treats
 			// an input EOF as a request to close the pseudoconsole and its child.
