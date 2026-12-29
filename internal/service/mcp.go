@@ -5,6 +5,7 @@ import (
 	"agenterm/internal/protocol"
 	terminal "agenterm/internal/terminalapi"
 	"agenterm/internal/version"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -220,9 +221,22 @@ func addToolWithErrors[In, Out any](ms *mcp.Server, tool *mcp.Tool, handle mcp.T
 	})
 }
 
+// Older callers send null for omitted arguments. The SDK applies property
+// defaults to a map, so give it an empty object instead of a typed nil map.
+func normalizeMCPArguments(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		if call, ok := request.(*mcp.CallToolRequest); method == "tools/call" && ok && call.Params != nil {
+			if bytes.Equal(bytes.TrimSpace(call.Params.Arguments), []byte("null")) {
+				call.Params.Arguments = json.RawMessage(`{}`)
+			}
+		}
+		return next(ctx, method, request)
+	}
+}
+
 func (s *frontend) newMCPServer(admin bool) *mcp.Server {
 	ms := mcp.NewServer(&mcp.Implementation{Name: "agenterm", Version: version.Current}, &mcp.ServerOptions{Instructions: serverText("mcp.connection.context")})
-	ms.AddReceivingMiddleware(observeMCP)
+	ms.AddReceivingMiddleware(observeMCP, normalizeMCPArguments)
 	addTargetTool(s, ms, admin, "p2p_transfer_start", "mcp.p2p.transfer.start", func(ctx context.Context, secret string, a p2pStartArgs) (*mcp.CallToolResult, p2pStartResult, error) {
 		out, err := s.p2pTransferStart(ctx, secret, a)
 		if err == nil && out.Diagnostic != nil {

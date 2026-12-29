@@ -31,6 +31,16 @@ func TestCreateClientReportsConnectionLimit(t *testing.T) {
 	}
 }
 
+func TestMCPNullArgumentsApplyDefaults(t *testing.T) {
+	h := newMultiHarness(t, 0)
+	created := h.call(t, "admin-test", "create_client", nil, false).(map[string]any)
+	token := deviceTokenFromControl(created["control_token"].(string))
+	listed := h.call(t, token, "list_client", nil, false).(map[string]any)
+	if clients, ok := listed["clients"].([]any); !ok || len(clients) != 0 {
+		t.Fatalf("null arguments did not use default listing options: %v", listed)
+	}
+}
+
 func TestAllToolResultsMatchPublishedContracts(t *testing.T) {
 	p2pTestAssets(t)
 	h := newMultiHarness(t, 0)
