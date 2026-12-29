@@ -46,7 +46,7 @@ set "binary=agenterm-client-cli-windows-%arch%.exe"
 set "candidate=%work%\%binary%"
 "%sys%\curl.exe" -q -gfLsS --max-time 30 "%base%/SHA256SUMS" -o "%work%\sums" || exit /b 1
 call :lines sums || goto missing
-"%sys%\findstr.exe" /r /x /c:"[0-9a-fA-F][0-9a-fA-F]*  agenterm-client-cli-windows-%arch%\.exe" "%work%\lines" >"%work%\expected" || goto missing
+"%sys%\findstr.exe" /r /x /c:"[0-9a-fA-F][0-9a-fA-F]*  agenterm-client-cli-windows-%arch%\.exe" <"%work%\lines" >"%work%\expected" || goto missing
 set "expected="
 for /f "usebackq" %%h in ("%work%\expected") do set "expected=%%h"
 if not defined expected goto missing
@@ -71,7 +71,7 @@ setlocal
 set "AGENTERM_SKIP_LINK_REGISTRATION=1"
 "%candidate%" -version >"%work%\version" || goto incompatible
 call :lines version || goto incompatible
-"%sys%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" "%work%\lines" >"%work%\numbers" || goto incompatible
+"%sys%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" <"%work%\lines" >"%work%\numbers" || goto incompatible
 for /f "usebackq tokens=1,2 delims=." %%a in ("%work%\numbers") do (
   if %%a GTR 0 exit /b 0
   if %%b GEQ 22 exit /b 0

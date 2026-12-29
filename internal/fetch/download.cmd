@@ -40,7 +40,7 @@ rem Scope the temporary archive digest so the original EXE pin always survives.
 setlocal
 set "candidate=%work%\download.tar.gz"
 call :lines archive.sha256 || exit /b 1
-"%sys%\findstr.exe" /r /x "[0-9a-fA-F][0-9a-fA-F]*" "%work%\lines" >"%work%\digest" || exit /b 1
+"%sys%\findstr.exe" /r /x "[0-9a-fA-F][0-9a-fA-F]*" <"%work%\lines" >"%work%\digest" || exit /b 1
 set "expected="
 for /f "usebackq" %%h in ("%work%\digest") do set "expected=%%h"
 if not defined expected exit /b 1
@@ -49,12 +49,13 @@ if not "%expected:~64%"=="" exit /b 1
 
 :verify
 "%sys%\certutil.exe" -hashfile "%candidate%" SHA256 >"%work%\hash" || exit /b 1
-"%sys%\findstr.exe" /i /x /l "%expected%" "%work%\hash" >nul
+"%sys%\findstr.exe" /i /x /l "%expected%" <"%work%\hash" >nul
 exit /b %errorlevel%
 
 :lines
 rem FINDSTR /X expects CRLF. Only copy candidate lines as data through
 rem FOR variables, with delayed expansion off and no CALL or shell pipe.
-"%sys%\findstr.exe" /r /b "[0-9a-fA-F]" "%work%\%1" >"%work%\candidates" || exit /b 1
+rem CMD opens redirected paths as Unicode; FINDSTR filename arguments use ANSI.
+"%sys%\findstr.exe" /r /b "[0-9a-fA-F]" <"%work%\%1" >"%work%\candidates" || exit /b 1
 (for /f "usebackq delims=" %%l in ("%work%\candidates") do @echo %%l) >"%work%\lines"
 exit /b 0

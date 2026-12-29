@@ -97,7 +97,20 @@ func main() {
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "APPDATA="+cache, "TEMP="+tmp, "TMP="+tmp, "AGENTERM_LANG=en", "NO_PROXY=127.0.0.1")
 		cmd.Env = append(cmd.Env, env...)
-		cmd.Stdin = strings.NewReader("answer\r\n")
+		if command == launcher {
+			// Keep the console input open until the client exits. Conhost treats
+			// an input EOF as a request to close the pseudoconsole and its child.
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			if _, err := input.Write([]byte("answer\r\n")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cmd.Stdin = strings.NewReader("answer\r\n")
+		}
 		out, err := cmd.CombinedOutput()
 		if entries, e := os.ReadDir(tmp); e != nil || len(entries) != 0 {
 			t.Fatalf("temporary files leaked: %v %v\n%s", entries, e, out)
